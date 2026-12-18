@@ -26,6 +26,9 @@ class PlaybackService : MediaSessionService() {
         session = MediaSession.Builder(this, app.playback.player)
             .setSessionActivity(openApp)
             .build()
+        // The session now exists. Playback that was waiting for it can start,
+        // and from here the notification will appear as soon as a song plays.
+        app.playback.notifyServiceReady()
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
@@ -33,6 +36,7 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         session?.release()
         session = null
+        (application as? com.moodwave.player.MoodwaveApp)?.playback?.notifyServiceDestroyed()
         super.onDestroy()
     }
 }
