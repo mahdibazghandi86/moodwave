@@ -4,6 +4,11 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to upload the APK to (optional)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -25,9 +30,10 @@ jobs:
       - name: Build release APK
         run: bash ./gradlew :app:assembleRelease :app:testDebugUnitTest --console=plain
       - name: Upload APK to the release
-        if: github.event_name == 'release'
+        if: github.event_name == 'release' || inputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event_name == 'release' && github.ref_name || inputs.tag }}
         run: |
-          cp app/build/outputs/apk/release/app-release.apk "Moodwave-${GITHUB_REF_NAME}.apk"
-          gh release upload "${GITHUB_REF_NAME}" "Moodwave-${GITHUB_REF_NAME}.apk" --clobber
+          cp app/build/outputs/apk/release/app-release.apk "Moodwave-${TAG}.apk"
+          gh release upload "${TAG}" "Moodwave-${TAG}.apk" --clobber
