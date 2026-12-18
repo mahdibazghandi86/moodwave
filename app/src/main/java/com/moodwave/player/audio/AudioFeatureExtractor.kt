@@ -319,6 +319,14 @@ object AudioFeatureExtractor {
  * a hint for the real audio analysis (or as a fallback if decoding fails).
  */
 object HeuristicFeatures {
+    private fun matchesAny(text: String, words: List<String>): Boolean = words.any { word ->
+        if (word.all { it.code < 128 }) {
+            Regex("(?<![a-z])" + Regex.escape(word) + "(?![a-z])").containsMatchIn(text)
+        } else {
+            text.contains(word)
+        }
+    }
+
     private val sadWords = listOf(
         "sad", "cry", "tears", "lonely", "alone", "goodbye", "miss", "broken", "heartbreak",
         "pain", "hurt", "regret", "sorry", "funeral", "death", "lost", "without you", "depress",
@@ -405,16 +413,16 @@ object HeuristicFeatures {
             }
         }
 
-        if (sadWords.any { all.contains(it) }) {
+        if (matchesAny(all, sadWords)) {
             valence -= 0.24f; energy -= 0.08f; tempo -= 10f; acousticness += 0.08f
         }
-        if (happyWords.any { all.contains(it) }) {
+        if (matchesAny(all, happyWords)) {
             valence += 0.19f; energy += 0.07f; danceability += 0.06f
         }
-        if (energeticWords.any { all.contains(it) }) {
+        if (matchesAny(all, energeticWords)) {
             energy += 0.16f; tempo += 8f; brightness += 0.08f; danceability += 0.08f
         }
-        if (calmWords.any { all.contains(it) }) {
+        if (matchesAny(all, calmWords)) {
             energy -= 0.14f; tempo -= 12f; acousticness += 0.16f; instrumentalness += 0.15f
         }
         if (all.contains("instrumental") || all.contains("karaoke") || all.contains("بی‌کلام") || all.contains("بی کلام")) {
