@@ -11,11 +11,14 @@ Moodwave is an offline Android music player with a Spotify-style dark interface 
   - 5-band equalizer (-12 dB to +12 dB) with presets
   - Bass boost and virtualizer
 - **Smart Daily Mix** (`Daily Mix 1`):
-  - Learns from **early skips** (strong negative signal), **late skips** (mild negative), **completed songs** (positive) and **temporary likes** (positive).
+  - Learns from **skips**, **completed songs**, **dislikes** and **temporary likes**.
+  - Skip strength follows how far you listened: skipping right away is a strong negative signal, skipping near the end is a weak one. Skipping also lowers the whole artist, so a few bad songs do not keep dragging similar songs into the mix.
+  - A **dislike** is a strong clear signal: that song is removed from the mix and its artist is pushed down.
   - A temporary like lasts **7 days** and shows the days left next to the heart on the now-playing screen.
-  - Analyzes each song on the device (tempo, energy, brightness, major/minor mode, loudness) and estimates a mood from **Sad** to **Energetic**.
-  - Gives **similar songs** ("More like this") in the now-playing screen and when searching by mood.
-  - Does **not** fill the mix with one artist: at most 2 songs per artist, 2 per album, no back-to-back artist or album, a genre cap and no more than 2 songs in a row from one mood group.
+  - **Time-of-day taste**: what you enjoy at this hour (night, morning, day, evening) shapes the mix for that time.
+  - Analyzes each song on the device (tempo, energy, brightness, major/minor mode, loudness) over **60 seconds** and **three sections** (start, middle, end), and estimates a mood from **Sad** to **Energetic**. The middle section counts most, so quiet intros do not distort the result.
+  - Gives **similar songs** ("More like this") in the now-playing screen and when searching by mood. Disliked songs and your manual mood fixes are honored there too.
+  - Does **not** fill the mix with one artist: at most 2 songs per artist, 2 per album, the same artist may not repeat within 3 songs, no back-to-back artist or album, a genre cap and no more than 2 songs in a row from one mood group.
   - Builds an energy arc: familiar songs first, small discoveries in the middle, calmer winding down at the end.
   - Extends itself automatically at the end of the queue, and you can tap **Add 10 songs** on the Home tab.
 - **Mood search**: type "sad", "happy", "غمگین", "شاد", "آرام" and more, or pick a mood card.

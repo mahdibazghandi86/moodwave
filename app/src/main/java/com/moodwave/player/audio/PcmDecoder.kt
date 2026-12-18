@@ -15,7 +15,7 @@ import kotlin.math.floor
  * bounded (35 seconds by default) so analyzing a large library stays fast.
  */
 object PcmDecoder {
-    private const val DEFAULT_MAX_SECONDS = 35
+    private const val DEFAULT_MAX_SECONDS = 60
     private const val TARGET_SAMPLE_RATE = 16000
 
     fun decode(

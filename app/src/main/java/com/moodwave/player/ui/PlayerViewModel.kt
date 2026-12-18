@@ -177,7 +177,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             nowMs = System.currentTimeMillis(),
             dateIso = date,
             seed = date.hashCode().toLong() * 31L + repo.signalVersion.value,
-            excludeIds = repo.dislikes.value
+            excludeIds = repo.dislikes.value,
+            dislikes = repo.dislikes.value
         )
         repo.saveMix(generated)
         mix.value = generated
@@ -195,7 +196,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             events = repo.eventsSnapshot(),
             likes = repo.likesSnapshot(),
             nowMs = System.currentTimeMillis(),
-            excludeIds = repo.dislikes.value
+            excludeIds = repo.dislikes.value,
+            dislikes = repo.dislikes.value
         )
         val newEntries = extended.entries.drop(current.entries.size)
         if (newEntries.isEmpty()) return emptyList()
@@ -228,7 +230,9 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     fun playSimilar(seedId: Long, similarId: Long) {
         val byId = tracks.value.associateBy { it.id }
         val seed = byId[seedId] ?: return
-        val similar = SmartPlaylistEngine.similarTracks(seed, tracks.value, features.value, limit = 8)
+        val similar = SmartPlaylistEngine.similarTracks(
+            seed, tracks.value, effectiveFeatures(), limit = 8, dislikes = repo.dislikes.value
+        )
         val list = listOf(seed) + similar.mapNotNull { byId[it.trackId] }
         val index = list.indexOfFirst { it.id == similarId }.coerceAtLeast(0)
         playback.playTracks(list, index)
@@ -236,7 +240,9 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun similarFor(track: Track): List<Pair<Track, String>> {
         val byId = tracks.value.associateBy { it.id }
-        return SmartPlaylistEngine.similarTracks(track, tracks.value, features.value, limit = 5)
+        return SmartPlaylistEngine.similarTracks(
+            track, tracks.value, effectiveFeatures(), limit = 5, dislikes = repo.dislikes.value
+        )
             .mapNotNull { s -> byId[s.trackId]?.let { it to s.reason } }
     }
 
