@@ -19,7 +19,7 @@ jobs:
           java-version: "17"
       - uses: android-actions/setup-android@v3
       - name: Build release APK
-        run: ./gradlew :app:assembleRelease :app:testDebugUnitTest --console=plain
+        run: bash ./gradlew :app:assembleRelease :app:testDebugUnitTest --console=plain
       - name: Upload APK to the release
         if: github.event_name == 'release'
         env:
