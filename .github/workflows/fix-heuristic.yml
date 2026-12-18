@@ -1,0 +1,44 @@
+name: Patch mood word matching (temporary)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Patch HeuristicFeatures
+        run: |
+          python3 - <<'PY'
+          path = "app/src/main/java/com/moodwave/player/audio/AudioFeatureExtractor.kt"
+          s = open(path, encoding="utf-8").read()
+          anchor = "object HeuristicFeatures {\n"
+          assert anchor in s
+          helper = anchor + '''    private fun matchesAny(text: String, words: List<String>): Boolean = words.any { word ->
+              if (word.all { it.code < 128 }) {
+                  Regex("(?<![a-z])" + Regex.escape(word) + "(?![a-z])").containsMatchIn(text)
+              } else {
+                  text.contains(word)
+              }
+          }
+
+'''
+          s = s.replace(anchor, helper, 1)
+          for name in ["sadWords", "happyWords", "energeticWords", "calmWords"]:
+              old = "if (%s.any { all.contains(it) }) {" % name
+              new = "if (matchesAny(all, %s)) {" % name
+              assert old in s, old
+              s = s.replace(old, new)
+          open(path, "w", encoding="utf-8").write(s)
+          PY
+          git config user.name "mahdi bazghandi"
+          git config user.email "mahdibazghandi86@gmail.com"
+          git add -A
+          git commit -m "fix: match English mood words as whole words to stop false matches"
+          git push
