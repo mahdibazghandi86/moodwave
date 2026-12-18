@@ -1,0 +1,454 @@
+package com.moodwave.player.audio
+
+import com.moodwave.player.model.AudioFeatures
+import com.moodwave.player.model.Track
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.math.log2
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * On-device audio analysis. It estimates tempo, energy, brightness and a
+ * valence ("happy" vs "sad") score from PCM audio. These are estimates, not
+ * ground-truth emotion labels.
+ */
+object AudioFeatureExtractor {
+    private const val FRAME_SIZE = 2048
+    private const val HOP = 1024
+    private const val ANALYSIS_SAMPLE_RATE = 16000
+
+    private val majorProfile = floatArrayOf(
+        6.35f, 2.23f, 3.48f, 2.33f, 4.38f, 4.09f,
+        2.52f, 5.19f, 2.39f, 3.66f, 2.29f, 2.88f
+    )
+    private val minorProfile = floatArrayOf(
+        6.33f, 2.68f, 3.52f, 5.38f, 2.60f, 3.53f,
+        2.54f, 4.75f, 3.98f, 2.69f, 3.34f, 3.17f
+    )
+
+    /**
+     * @param samples mono PCM samples in [-1, 1]
+     * @param sampleRate sample rate of [samples], normally 16000 Hz
+     */
+    fun analyze(samples: FloatArray, sampleRate: Int = ANALYSIS_SAMPLE_RATE): AudioFeatures {
+        if (samples.size < FRAME_SIZE * 2) {
+            return AudioFeatures.DEFAULT.copy(source = "audio-short", analyzed = true)
+        }
+
+        val window = FloatArray(FRAME_SIZE) { i ->
+            0.5f - 0.5f * cos(2.0 * Math.PI * i / (FRAME_SIZE - 1)).toFloat()
+        }
+        val re = FloatArray(FRAME_SIZE)
+        val im = FloatArray(FRAME_SIZE)
+        val magnitude = FloatArray(FRAME_SIZE / 2)
+        val previousMagnitude = FloatArray(FRAME_SIZE / 2)
+        val chroma = FloatArray(12)
+        val fluxSeries = ArrayList<Float>()
+
+        var rmsSum = 0.0
+        var rmsSqSum = 0.0
+        var centroidSum = 0.0
+        var zcrSum = 0.0
+        var highEnergySum = 0.0
+        var fluxSum = 0.0
+        var frameCount = 0
+
+        var offset = 0
+        while (offset + FRAME_SIZE <= samples.size) {
+            var rms = 0.0
+            var zeroCrossings = 0
+            for (i in 0 until FRAME_SIZE) {
+                val s = samples[offset + i]
+                rms += s * s
+                if (i > 0 && (s >= 0f) != (samples[offset + i - 1] >= 0f)) zeroCrossings++
+                re[i] = s * window[i]
+                im[i] = 0f
+            }
+            rms = sqrt(rms / FRAME_SIZE)
+            rmsSum += rms
+            rmsSqSum += rms * rms
+            zcrSum += zeroCrossings.toDouble() / FRAME_SIZE
+
+            fft(re, im)
+
+            var sumMag = 0.0
+            var weightedFreq = 0.0
+            var highEnergy = 0.0
+            var totalEnergy = 0.0
+            for (bin in 1 until FRAME_SIZE / 2) {
+                val mag = sqrt(re[bin] * re[bin] + im[bin] * im[bin]).toDouble()
+                magnitude[bin] = mag.toFloat()
+                val freq = bin.toDouble() * sampleRate / FRAME_SIZE
+                sumMag += mag
+                weightedFreq += freq * mag
+                val power = mag * mag
+                totalEnergy += power
+                if (freq >= 4000.0) highEnergy += power
+                if (freq in 80.0..2000.0) {
+                    val midi = 69.0 + 12.0 * log2(freq / 440.0)
+                    val pitchClass = ((midi.roundToInt() % 12) + 12) % 12
+                    chroma[pitchClass] += power.toFloat()
+                }
+            }
+
+            if (sumMag > 1e-9) {
+                centroidSum += weightedFreq / sumMag
+                highEnergySum += highEnergy / (totalEnergy + 1e-9)
+            }
+
+            var flux = 0.0
+            for (bin in 1 until FRAME_SIZE / 2) {
+                val diff = magnitude[bin] - previousMagnitude[bin]
+                if (diff > 0f) flux += diff.toDouble()
+                previousMagnitude[bin] = magnitude[bin]
+            }
+            val normalizedFlux = (flux / (sumMag + 1e-9)).toFloat()
+            fluxSeries.add(normalizedFlux)
+            fluxSum += normalizedFlux
+
+            frameCount++
+            offset += HOP
+        }
+
+        if (frameCount == 0) {
+            return AudioFeatures.DEFAULT.copy(source = "audio-short", analyzed = true)
+        }
+
+        val meanRms = rmsSum / frameCount
+        val rmsVariance = (rmsSqSum / frameCount - meanRms * meanRms).coerceAtLeast(0.0)
+        val rmsDb = (20.0 * kotlin.math.log10(meanRms + 1e-6)).toFloat()
+        val rmsNorm = clamp01((rmsDb + 32f) / 26f)
+
+        val meanCentroid = centroidSum / frameCount
+        val brightness = clamp01(((meanCentroid - 300.0) / 3500.0).toFloat())
+        val meanZcr = (zcrSum / frameCount).toFloat()
+        val zcrNorm = clamp01(meanZcr / 0.22f)
+        val highRatio = clamp01(((highEnergySum / frameCount) * 9.0).toFloat())
+        val fluxNorm = clamp01(((fluxSum / frameCount) * 4.5).toFloat())
+
+        val (tempo, beatStrength) = estimateTempo(fluxSeries.toFloatArray(), sampleRate)
+        val tempoNorm = clamp01((tempo - 55f) / 145f)
+
+        val modeScore = estimateModeScore(chroma)
+
+        val energy = clamp01(0.55f * rmsNorm + 0.25f * fluxNorm + 0.20f * tempoNorm)
+        val acousticness = clamp01(
+            0.40f * (1f - brightness) +
+                0.20f * (1f - highRatio) +
+                0.20f * (1f - energy) +
+                0.15f * (1f - fluxNorm) +
+                0.05f * (1f - zcrNorm)
+        )
+        val valence = clamp01(
+            0.46f + 0.30f * modeScore +
+                0.20f * (tempoNorm - 0.5f) +
+                0.15f * (energy - 0.5f) +
+                0.10f * (brightness - 0.5f)
+        )
+        val danceability = clamp01(
+            0.45f * beatStrength +
+                0.35f * exp(-((tempo - 116f) / 46f).pow(2)) +
+                0.20f * energy
+        )
+
+        return AudioFeatures(
+            energy = energy,
+            valence = valence,
+            tempo = tempo,
+            danceability = danceability,
+            acousticness = acousticness,
+            brightness = brightness,
+            loudnessDb = rmsDb,
+            instrumentalness = 0.25f,
+            analyzed = true,
+            source = "audio"
+        )
+    }
+
+    /**
+     * Merges real audio measurements with lightweight metadata hints. The
+     * metadata helps with mood words in titles and with genre, while audio
+     * keeps the result tied to what the song actually sounds like.
+     */
+    fun mergeWithHint(audio: AudioFeatures, hint: AudioFeatures): AudioFeatures = AudioFeatures(
+        energy = clamp01(0.65f * audio.energy + 0.35f * hint.energy),
+        valence = clamp01(0.55f * audio.valence + 0.45f * hint.valence),
+        tempo = audio.tempo,
+        danceability = clamp01(0.65f * audio.danceability + 0.35f * hint.danceability),
+        acousticness = clamp01(0.60f * audio.acousticness + 0.40f * hint.acousticness),
+        brightness = clamp01(0.70f * audio.brightness + 0.30f * hint.brightness),
+        loudnessDb = audio.loudnessDb,
+        instrumentalness = hint.instrumentalness,
+        analyzed = true,
+        source = "audio"
+    )
+
+    private fun estimateTempo(flux: FloatArray, sampleRate: Int): Pair<Float, Float> {
+        if (flux.size < 24) return 110f to 0.2f
+        val hopSec = HOP.toFloat() / sampleRate
+        val minLag = (60f / (185f * hopSec)).roundToInt().coerceAtLeast(1)
+        val maxLag = (60f / (52f * hopSec)).roundToInt().coerceAtMost(flux.size / 2)
+        if (maxLag <= minLag) return 110f to 0.2f
+
+        val mean = flux.average().toFloat()
+        val centered = FloatArray(flux.size) { flux[it] - mean }
+        var totalSq = 0.0
+        for (v in centered) totalSq += v * v
+        if (totalSq < 1e-9) return 110f to 0.2f
+
+        val correlations = FloatArray(maxLag + 2)
+        var bestLag = minLag
+        var bestCorr = -1.0
+        for (lag in minLag..maxLag) {
+            var corr = 0.0
+            val count = centered.size - lag
+            for (i in 0 until count) corr += centered[i] * centered[i + lag]
+            if (count > 0) corr /= count
+            correlations[lag] = corr.toFloat()
+            if (corr > bestCorr) {
+                bestCorr = corr
+                bestLag = lag
+            }
+        }
+
+        var refinedLag = bestLag.toFloat()
+        if (bestLag in (minLag + 1) until maxLag) {
+            val left = correlations[bestLag - 1].toDouble()
+            val center = correlations[bestLag].toDouble()
+            val right = correlations[bestLag + 1].toDouble()
+            val denom = left - 2.0 * center + right
+            if (abs(denom) > 1e-9) {
+                val delta = (0.5 * (left - right) / denom).coerceIn(-0.5, 0.5)
+                refinedLag += delta.toFloat()
+            }
+        }
+
+        var bpm = 60f / (refinedLag * hopSec)
+        while (bpm < 70f) bpm *= 2f
+        while (bpm > 180f) bpm /= 2f
+        val strength = clamp01((bestCorr / totalSq * 2.0).toFloat())
+        return if (bestCorr <= 0.0) 110f to 0.2f else bpm to max(0.15f, strength)
+    }
+
+    private fun estimateModeScore(chroma: FloatArray): Float {
+        val total = chroma.sum()
+        if (total < 1e-9f) return 0f
+        var bestMajor = -2f
+        var bestMinor = -2f
+        for (shift in 0..11) {
+            val rotated = FloatArray(12) { i -> chroma[(i + shift) % 12] }
+            bestMajor = max(bestMajor, correlation(rotated, majorProfile))
+            bestMinor = max(bestMinor, correlation(rotated, minorProfile))
+        }
+        return (bestMajor - bestMinor).coerceIn(-0.6f, 0.6f)
+    }
+
+    private fun correlation(a: FloatArray, b: FloatArray): Float {
+        val meanA = a.average().toFloat()
+        val meanB = b.average().toFloat()
+        var num = 0f
+        var denA = 0f
+        var denB = 0f
+        for (i in a.indices) {
+            val da = a[i] - meanA
+            val db = b[i] - meanB
+            num += da * db
+            denA += da * da
+            denB += db * db
+        }
+        val denom = sqrt(denA * denB)
+        return if (denom < 1e-9f) 0f else num / denom
+    }
+
+    private fun fft(re: FloatArray, im: FloatArray) {
+        val n = re.size
+        var j = 0
+        for (i in 1 until n) {
+            var bit = n shr 1
+            while (j and bit != 0) {
+                j = j xor bit
+                bit = bit shr 1
+            }
+            j = j xor bit
+            if (i < j) {
+                val tr = re[i]; re[i] = re[j]; re[j] = tr
+                val ti = im[i]; im[i] = im[j]; im[j] = ti
+            }
+        }
+        var len = 2
+        while (len <= n) {
+            val angle = -2.0 * Math.PI / len
+            val wLenRe = cos(angle).toFloat()
+            val wLenIm = sin(angle).toFloat()
+            var i = 0
+            while (i < n) {
+                var wRe = 1f
+                var wIm = 0f
+                val half = len / 2
+                for (k in 0 until half) {
+                    val uRe = re[i + k]
+                    val uIm = im[i + k]
+                    val vRe = re[i + k + half] * wRe - im[i + k + half] * wIm
+                    val vIm = re[i + k + half] * wIm + im[i + k + half] * wRe
+                    re[i + k] = uRe + vRe
+                    im[i + k] = uIm + vIm
+                    re[i + k + half] = uRe - vRe
+                    im[i + k + half] = uIm - vIm
+                    val nextWRe = wRe * wLenRe - wIm * wLenIm
+                    wIm = wRe * wLenIm + wIm * wLenRe
+                    wRe = nextWRe
+                }
+                i += len
+            }
+            len = len shl 1
+        }
+    }
+
+    private fun clamp01(v: Float): Float = v.coerceIn(0f, 1f)
+}
+
+/**
+ * Fast, metadata-only features. They are used immediately at startup and as
+ * a hint for the real audio analysis (or as a fallback if decoding fails).
+ */
+object HeuristicFeatures {
+    private val sadWords = listOf(
+        "sad", "cry", "tears", "lonely", "alone", "goodbye", "miss", "broken", "heartbreak",
+        "pain", "hurt", "regret", "sorry", "funeral", "death", "lost", "without you", "depress",
+        "غم", "غمگین", "اشک", "گریه", "تنهایی", "تنهام", "تنهای", "جدایی", "خداحافظ", "دلتنگ",
+        "دلتنگی", "بی‌وفا", "بی وفا", "درد", "زخم", "شکسته", "مرگ", "افسوس", "پشیمون", "پشیمان",
+        "دوری", "نبودت", "یادت", "پایان", "تاریک", "سکوت", "انتظار", "بی‌کس", "بی کس", "جدایی"
+    )
+    private val happyWords = listOf(
+        "happy", "dance", "party", "sun", "shine", "smile", "joy", "love", "good", "fun",
+        "celebrate", "summer", "beautiful", "alive", "rise", "win", "together", "holiday",
+        "شاد", "شادی", "جشن", "تولد", "عروسی", "رقص", "آفتاب", "خنده", "خوشحال", "شکر",
+        "مست", "پایکوبی", "عید", "نوروز", "بهار", "عاشقانه", "بهترین", "خوب", "زیبا", "پرواز",
+        "آزادی", "امید", "لبخند"
+    )
+    private val energeticWords = listOf(
+        "remix", "club", "bass", "drop", "metal", "power", "fire", "run", "fight", "wild",
+        "fast", "rock", "تند", "ریمیکس", "کوبنده", "انرژی", "آتش", "دیوانه"
+    )
+    private val calmWords = listOf(
+        "lullaby", "sleep", "relax", "meditation", "piano", "acoustic", "instrumental", "rain",
+        "dream", "آرام", "آرامش", "لالایی", "باران", "رویا", "پیانو", "بی‌کلام", "بی کلام",
+        "مدیتیشن", "خواب", "نفس"
+    )
+
+    fun fromTrack(track: Track): AudioFeatures {
+        val title = track.title.lowercase()
+        val artist = track.artist.lowercase()
+        val album = track.album.lowercase()
+        val genre = track.genre.lowercase()
+        val all = "$title $album $genre"
+
+        var energy = 0.5f
+        var valence = 0.5f
+        var tempo = 110f
+        var danceability = 0.5f
+        var acousticness = 0.25f
+        var brightness = 0.5f
+        var instrumentalness = 0.2f
+
+        when {
+            genre.contains("metal") || genre.contains("punk") || genre.contains("hard rock") -> {
+                energy += 0.26f; tempo += 35f; danceability += 0.04f; brightness += 0.12f; valence -= 0.04f
+            }
+            genre.contains("electronic") || genre.contains("edm") || genre.contains("house") ||
+                genre.contains("techno") || genre.contains("dance") || genre.contains("trance") ||
+                genre.contains("dubstep") -> {
+                energy += 0.20f; tempo += 12f; danceability += 0.22f; brightness += 0.12f; valence += 0.06f;
+                acousticness -= 0.12f; instrumentalness += 0.15f
+            }
+            genre.contains("hip-hop") || genre.contains("hip hop") || genre.contains("rap") -> {
+                energy += 0.12f; tempo += 2f; danceability += 0.18f; brightness += 0.04f
+            }
+            genre.contains("rock") -> {
+                energy += 0.15f; tempo += 8f; danceability += 0.04f; brightness += 0.08f
+            }
+            genre.contains("pop") -> {
+                energy += 0.08f; tempo += 4f; danceability += 0.14f; brightness += 0.10f; valence += 0.10f
+            }
+            genre.contains("r&b") || genre.contains("soul") || genre.contains("funk") -> {
+                energy += 0.02f; danceability += 0.14f; acousticness += 0.04f; valence += 0.03f
+            }
+            genre.contains("jazz") -> {
+                energy -= 0.04f; acousticness += 0.22f; brightness -= 0.05f; danceability += 0.04f
+            }
+            genre.contains("classical") || genre.contains("orchestra") || genre.contains("piano") -> {
+                energy -= 0.12f; acousticness += 0.35f; brightness += 0.03f; instrumentalness += 0.45f
+                tempo -= 8f; valence += 0.02f
+            }
+            genre.contains("ambient") || genre.contains("new age") -> {
+                energy -= 0.20f; tempo -= 22f; acousticness += 0.25f; brightness -= 0.12f; instrumentalness += 0.4f
+            }
+            genre.contains("blues") || genre.contains("sad") || genre.contains("slow") -> {
+                energy -= 0.12f; acousticness += 0.15f; valence -= 0.16f; tempo -= 12f
+            }
+            genre.contains("acoustic") || genre.contains("folk") || genre.contains("singer") ||
+                genre.contains("indie") || genre.contains("lo-fi") || genre.contains("lofi") -> {
+                energy -= 0.10f; acousticness += 0.24f; brightness -= 0.06f; valence -= 0.04f
+            }
+            genre.contains("country") -> {
+                acousticness += 0.14f; tempo += 2f; valence += 0.03f; brightness += 0.03f
+            }
+            genre.contains("reggae") -> {
+                danceability += 0.14f; valence += 0.10f; tempo -= 8f
+            }
+        }
+
+        if (sadWords.any { all.contains(it) }) {
+            valence -= 0.24f; energy -= 0.08f; tempo -= 10f; acousticness += 0.08f
+        }
+        if (happyWords.any { all.contains(it) }) {
+            valence += 0.19f; energy += 0.07f; danceability += 0.06f
+        }
+        if (energeticWords.any { all.contains(it) }) {
+            energy += 0.16f; tempo += 8f; brightness += 0.08f; danceability += 0.08f
+        }
+        if (calmWords.any { all.contains(it) }) {
+            energy -= 0.14f; tempo -= 12f; acousticness += 0.16f; instrumentalness += 0.15f
+        }
+        if (all.contains("instrumental") || all.contains("karaoke") || all.contains("بی‌کلام") || all.contains("بی کلام")) {
+            instrumentalness += 0.45f
+        }
+        if (artist.contains("piano") || album.contains("piano")) {
+            acousticness += 0.12f; instrumentalness += 0.15f
+        }
+
+        // Small deterministic variation prevents every unknown song from looking identical.
+        val hash = (track.artistKey + "|" + title + "|" + track.album.lowercase()).hashCode()
+        val j1 = ((hash and 0xFFFF) / 65535f - 0.5f) * 0.10f
+        val j2 = (((hash ushr 8) and 0xFFFF) / 65535f - 0.5f) * 0.10f
+
+        energy = (energy + j1).coerceIn(0.05f, 0.95f)
+        valence = (valence + j2).coerceIn(0.05f, 0.95f)
+        tempo = (tempo + j1 * 30f).coerceIn(55f, 190f)
+        danceability = (danceability + j2 * 0.4f).coerceIn(0.05f, 0.95f)
+        acousticness = acousticness.coerceIn(0.02f, 0.95f)
+        brightness = (brightness + j1 * 0.5f).coerceIn(0.05f, 0.95f)
+        instrumentalness = instrumentalness.coerceIn(0f, 0.95f)
+        val loudness = -24f + energy * 18f
+
+        return AudioFeatures(
+            energy = energy,
+            valence = valence,
+            tempo = tempo,
+            danceability = danceability,
+            acousticness = acousticness,
+            brightness = brightness,
+            loudnessDb = loudness,
+            instrumentalness = instrumentalness,
+            analyzed = false,
+            source = "heuristic"
+        )
+    }
+}

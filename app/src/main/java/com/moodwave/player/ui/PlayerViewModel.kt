@@ -1,0 +1,282 @@
+package com.moodwave.player.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.moodwave.player.MoodwaveApp
+import com.moodwave.player.audio.AnalysisStatus
+import com.moodwave.player.audio.HeuristicFeatures
+import com.moodwave.player.data.MusicLibrary
+import com.moodwave.player.model.AudioFeatures
+import com.moodwave.player.model.DailyMix
+import com.moodwave.player.model.Mood
+import com.moodwave.player.model.PlaybackSettings
+import com.moodwave.player.model.TemporaryLike
+import com.moodwave.player.model.Track
+import com.moodwave.player.smart.SmartPlaylistEngine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.LocalDate
+
+enum class LibraryFilter(val label: String) {
+    ALL("All"),
+    LIKED("Liked")
+}
+
+class PlayerViewModel(app: Application) : AndroidViewModel(app) {
+    private val moodApp = app as MoodwaveApp
+    private val repo = moodApp.repository
+    private val analyzer = moodApp.analyzer
+    val playback = moodApp.playback
+
+    val hasPermission = MutableStateFlow(MusicLibrary.hasAudioPermission(app))
+    val loading = MutableStateFlow(false)
+    val tracks = MutableStateFlow<List<Track>>(emptyList())
+    val features = MutableStateFlow<Map<Long, AudioFeatures>>(repo.featuresSnapshot())
+    val mix = MutableStateFlow<DailyMix?>(repo.loadMix()?.takeIf { it.dateIso == today() })
+    val likedIds = MutableStateFlow<Set<Long>>(emptySet())
+    val likedDetails = MutableStateFlow<Map<Long, TemporaryLike>>(emptyMap())
+    val libraryFilter = MutableStateFlow(LibraryFilter.ALL)
+    val settings: StateFlow<PlaybackSettings> = repo.settings
+    val analysis: StateFlow<AnalysisStatus> = analyzer.status
+    val currentTrack: StateFlow<Track?> = playback.currentTrack
+    val isPlaying: StateFlow<Boolean> = playback.isPlaying
+    val positionMs: StateFlow<Long> = playback.positionMs
+    val durationMs: StateFlow<Long> = playback.durationMs
+
+    private var refreshing = false
+
+    init {
+        playback.setQueueEndedListener { extendForQueue() }
+        refreshLikes()
+        viewModelScope.launch {
+            repo.signalVersion.drop(1).collectLatest {
+                delay(700)
+                regenerateMix()
+            }
+        }
+        viewModelScope.launch {
+            repo.featureVersion.collectLatest {
+                delay(2500)
+                features.value = repo.featuresSnapshot()
+                if (mix.value != null) regenerateMix()
+            }
+        }
+        if (hasPermission.value) refresh()
+    }
+
+    fun onPermissionResult(granted: Boolean) {
+        hasPermission.value = granted
+        if (granted) refresh() else tracks.value = emptyList()
+    }
+
+    fun refresh() {
+        if (refreshing) return
+        val app = getApplication<Application>()
+        if (!MusicLibrary.hasAudioPermission(app)) {
+            hasPermission.value = false
+            return
+        }
+        hasPermission.value = true
+        refreshing = true
+        viewModelScope.launch {
+            loading.value = true
+            try {
+                val loaded = withContext(Dispatchers.IO) { MusicLibrary.loadTracks(app) }
+                tracks.value = loaded
+                // Every song gets heuristic features immediately so the mix can be built fast.
+                val current = repo.featuresSnapshot()
+                val missing = loaded.filter { it.id !in current }
+                if (missing.isNotEmpty()) {
+                    repo.putFeatures(missing.associate { it.id to HeuristicFeatures.fromTrack(it) }, persist = true)
+                }
+                val toAnalyze = loaded.filter { repo.featureOf(it.id)?.analyzed != true }
+                analyzer.enqueue(toAnalyze)
+                features.value = repo.featuresSnapshot()
+                refreshLikes()
+                ensureMix(recreate = false)
+            } finally {
+                loading.value = false
+                refreshing = false
+            }
+        }
+    }
+
+    private fun ensureMix(recreate: Boolean) {
+        val all = tracks.value
+        if (all.isEmpty()) return
+        val today = today()
+        val existing = mix.value
+        if (!recreate && existing != null && existing.dateIso == today) {
+            val ids = all.map { it.id }.toSet()
+            if (existing.entries.any { it.trackId in ids }) return
+        }
+        regenerateMix()
+    }
+
+    private fun regenerateMix() {
+        val all = tracks.value
+        if (all.isEmpty()) return
+        val date = today()
+        val generated = SmartPlaylistEngine.generate(
+            tracks = all,
+            features = repo.featuresSnapshot(),
+            events = repo.eventsSnapshot(),
+            likes = repo.likesSnapshot(),
+            nowMs = System.currentTimeMillis(),
+            dateIso = date,
+            seed = date.hashCode().toLong() * 31L + repo.signalVersion.value
+        )
+        repo.saveMix(generated)
+        mix.value = generated
+    }
+
+    /** Adds more songs to the mix. Returns the added songs if the mix changed. */
+    private fun extendForQueue(): List<Track> {
+        val current = mix.value ?: return emptyList()
+        val all = tracks.value
+        if (all.isEmpty()) return emptyList()
+        val extended = SmartPlaylistEngine.extend(
+            current = current,
+            tracks = all,
+            features = repo.featuresSnapshot(),
+            events = repo.eventsSnapshot(),
+            likes = repo.likesSnapshot(),
+            nowMs = System.currentTimeMillis()
+        )
+        val newEntries = extended.entries.drop(current.entries.size)
+        if (newEntries.isEmpty()) return emptyList()
+        repo.saveMix(extended)
+        mix.value = extended
+        val byId = all.associateBy { it.id }
+        return newEntries.mapNotNull { byId[it.trackId] }
+    }
+
+    fun extendMix() {
+        extendForQueue()
+    }
+
+    fun mixTracks(): List<Track> {
+        val byId = tracks.value.associateBy { it.id }
+        return mix.value?.entries?.mapNotNull { byId[it.trackId] } ?: emptyList()
+    }
+
+    fun playMixFrom(trackId: Long) {
+        val list = mixTracks()
+        val index = list.indexOfFirst { it.id == trackId }.coerceAtLeast(0)
+        if (list.isNotEmpty()) playback.playTracks(list, index)
+    }
+
+    fun playFromList(list: List<Track>, trackId: Long) {
+        val index = list.indexOfFirst { it.id == trackId }.coerceAtLeast(0)
+        if (list.isNotEmpty()) playback.playTracks(list, index)
+    }
+
+    fun playSimilar(seedId: Long, similarId: Long) {
+        val byId = tracks.value.associateBy { it.id }
+        val seed = byId[seedId] ?: return
+        val similar = SmartPlaylistEngine.similarTracks(seed, tracks.value, features.value, limit = 8)
+        val list = listOf(seed) + similar.mapNotNull { byId[it.trackId] }
+        val index = list.indexOfFirst { it.id == similarId }.coerceAtLeast(0)
+        playback.playTracks(list, index)
+    }
+
+    fun similarFor(track: Track): List<Pair<Track, String>> {
+        val byId = tracks.value.associateBy { it.id }
+        return SmartPlaylistEngine.similarTracks(track, tracks.value, features.value, limit = 5)
+            .mapNotNull { s -> byId[s.trackId]?.let { it to s.reason } }
+    }
+
+    fun moodOf(track: Track): Mood =
+        features.value[track.id]?.mood ?: HeuristicFeatures.fromTrack(track).mood
+
+    fun toggleLike(trackId: Long) {
+        repo.toggleLike(trackId, System.currentTimeMillis())
+        refreshLikes()
+    }
+
+    private fun refreshLikes() {
+        val now = System.currentTimeMillis()
+        val active = repo.likesSnapshot().filter { it.isActive(now) }
+        likedIds.value = active.map { it.trackId }.toSet()
+        likedDetails.value = active.associateBy { it.trackId }
+    }
+
+    fun updateSettings(transform: (PlaybackSettings) -> PlaybackSettings) {
+        repo.updateSettings(transform(repo.settings.value))
+    }
+
+    /** Text search plus mood search ("sad", "happy", "غمگین", ...). */
+    fun search(query: String, mood: Mood?): List<Track> {
+        val q = query.trim().lowercase()
+        val keywordMoods = moodKeywords(q)
+        val moodSet: Set<Mood>? = when {
+            mood != null -> setOf(mood)
+            keywordMoods != null -> keywordMoods
+            else -> null
+        }
+        val text = if (mood == null && keywordMoods != null) "" else q
+        if (text.isEmpty() && moodSet == null) return emptyList()
+        val perMoodLimit = 300
+        if (moodSet != null && text.isEmpty() && keywordMoods != null) {
+            // Pure mood search: rank by how strongly the song fits the requested feeling.
+            return tracks.value
+                .sortedByDescending { track ->
+                    val f = features.value[track.id] ?: HeuristicFeatures.fromTrack(track)
+                    moodFitScore(f, moodSet)
+                }
+                .take(perMoodLimit)
+        }
+        val fmap = features.value
+        return tracks.value.filter { t ->
+            val matchesMood = moodSet == null ||
+                (fmap[t.id] ?: HeuristicFeatures.fromTrack(t)).mood in moodSet
+            val matchesText = text.isEmpty() ||
+                t.title.lowercase().contains(text) ||
+                t.artist.lowercase().contains(text) ||
+                t.album.lowercase().contains(text) ||
+                t.genre.lowercase().contains(text)
+            matchesMood && matchesText
+        }.take(perMoodLimit)
+    }
+
+    private fun moodFitScore(f: AudioFeatures, moods: Set<Mood>): Float {
+        val v = f.valence
+        val e = f.energy
+        return when {
+            Mood.SAD in moods -> (1f - v) * 0.65f + (1f - e) * 0.35f
+            Mood.MELANCHOLIC in moods -> (1f - v) * 0.80f + (1f - kotlin.math.abs(e - 0.45f)) * 0.20f
+            Mood.CALM in moods -> (1f - e) * 0.75f + (1f - kotlin.math.abs(v - 0.5f)) * 0.25f
+            Mood.UPLIFTING in moods -> v * 0.65f + e * 0.35f
+            Mood.ENERGETIC in moods -> e * 0.75f + v * 0.25f
+            else -> 1f - kotlin.math.abs(v - 0.5f) - kotlin.math.abs(e - 0.5f)
+        }
+    }
+
+    private fun moodKeywords(q: String): Set<Mood>? {
+        if (q.isBlank()) return null
+        val happy = listOf("happy", "شاد", "خوشحال", "شادی", "جشن", "upbeat", "uplifting", "cheerful")
+        val energetic = listOf("energetic", "energy", "پرانرژی", "انرژی", "ورزشی", "workout", "party", "رقص", "ریمیکس")
+        val calm = listOf("calm", "آرام", "آرامش", "ریلکس", "relax", "sleep", "خواب", "مدیتیشن", "لالایی")
+        val melancholic = listOf("melancholic", "ملانکولیک", "دلتنگ", "دلتنگی")
+        val balanced = listOf("balanced", "متعادل")
+        val sad = listOf("sad", "غمگین", "غم", "ناراحت", "گریه", "اشک", "غم انگیز", "غم‌انگیز")
+        return when {
+            happy.any { q.contains(it) } -> setOf(Mood.UPLIFTING, Mood.ENERGETIC)
+            energetic.any { q.contains(it) } -> setOf(Mood.ENERGETIC)
+            calm.any { q.contains(it) } -> setOf(Mood.CALM)
+            melancholic.any { q.contains(it) } -> setOf(Mood.MELANCHOLIC, Mood.SAD)
+            balanced.any { q.contains(it) } -> setOf(Mood.BALANCED)
+            sad.any { q.contains(it) } -> setOf(Mood.SAD, Mood.MELANCHOLIC)
+            else -> null
+        }
+    }
+
+    private fun today(): String = LocalDate.now().toString()
+}

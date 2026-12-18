@@ -1,0 +1,68 @@
+# Moodwave
+
+Moodwave is an offline Android music player with a Spotify-style dark interface and a smart daily mix.
+
+## Features
+
+- **Spotify-style UI**: Home, Search, Your Library, a mini player and a full now-playing screen.
+- **Playback settings inside the player**: tap the tune button on the now-playing screen to open:
+  - Speed slider (0.50x to 1.50x)
+  - Pitch slider (-6 to +6 semitones) that changes pitch without changing speed
+  - 5-band equalizer (-12 dB to +12 dB) with presets
+  - Bass boost and virtualizer
+- **Smart Daily Mix** (`Daily Mix 1`):
+  - Learns from **early skips** (strong negative signal), **late skips** (mild negative), **completed songs** (positive) and **temporary likes** (positive).
+  - A temporary like lasts **7 days** and shows the days left next to the heart on the now-playing screen.
+  - Analyzes each song on the device (tempo, energy, brightness, major/minor mode, loudness) and estimates a mood from **Sad** to **Energetic**.
+  - Gives **similar songs** ("More like this") in the now-playing screen and when searching by mood.
+  - Does **not** fill the mix with one artist: at most 2 songs per artist, 2 per album, no back-to-back artist or album, a genre cap and no more than 2 songs in a row from one mood group.
+  - Builds an energy arc: familiar songs first, small discoveries in the middle, calmer winding down at the end.
+  - Extends itself automatically at the end of the queue, and you can tap **Add 10 songs** on the Home tab.
+- **Mood search**: type "sad", "happy", "غمگین", "شاد", "آرام" and more, or pick a mood card.
+- **Private and offline**: all analysis and storage stay on the phone. No account, no internet, no upload.
+
+## Build
+
+Requirements: JDK 17+ and the Android SDK (`compileSdk 37`, `minSdk 26`).
+
+```bash
+./gradlew :app:assembleDebug
+./gradlew :app:testDebugUnitTest
+```
+
+The release build uses `keystore.properties` in the project root when it exists:
+
+```properties
+storeFile=moodwave-release.jks
+storePassword=...
+keyAlias=moodwave
+keyPassword=...
+```
+
+Without that file the release build is signed with the debug key.
+
+## Install
+
+Download the APK from the GitHub Releases page, or build it and run:
+
+```bash
+adb install -r app/build/outputs/apk/release/app-release.apk
+```
+
+On first start, allow music access so Moodwave can read the songs on the phone.
+
+## How it works
+
+| Part | File |
+| --- | --- |
+| Audio analysis (FFT, tempo, chroma, mood) | `audio/AudioFeatureExtractor.kt`, `audio/PcmDecoder.kt` |
+| Background analyzer | `audio/AudioAnalyzer.kt` |
+| Smart playlist engine | `smart/SmartPlaylistEngine.kt` |
+| Listening signals and storage | `playback/PlaybackManager.kt`, `data/AppRepository.kt` |
+| Equalizer, bass boost, virtualizer | `playback/AudioEffectsController.kt` |
+| UI (Compose, Material 3) | `ui/` |
+
+## Notes
+
+- Mood and valence values are estimates from sound and metadata, not ground truth.
+- Audio effects use the phone's built-in audio effects; some phones support only some of them.

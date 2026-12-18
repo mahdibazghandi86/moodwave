@@ -1,0 +1,602 @@
+package com.moodwave.player.smart
+
+import com.moodwave.player.audio.HeuristicFeatures
+import com.moodwave.player.model.AudioFeatures
+import com.moodwave.player.model.DailyMix
+import com.moodwave.player.model.EventKind
+import com.moodwave.player.model.Mood
+import com.moodwave.player.model.MoodChip
+import com.moodwave.player.model.Moods
+import com.moodwave.player.model.PlayEvent
+import com.moodwave.player.model.PlaylistEntry
+import com.moodwave.player.model.SimilarTrack
+import com.moodwave.player.model.TemporaryLike
+import com.moodwave.player.model.Track
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.math.tanh
+
+/**
+ * Builds a daily mix from local listening signals.
+ *
+ * Signals:
+ *  - temporary likes (active likes count more than expired ones)
+ *  - early skips (strong negative), late skips (mild negative), completions (positive)
+ *  - recent plays (fatigue penalty)
+ *
+ * Diversity rules:
+ *  - at most 2 songs per artist, even when the user loves that artist
+ *  - at most 2 songs per album
+ *  - a genre cap and no repeated artist/album next to each other
+ *  - no more than 2 songs in a row from the same mood group
+ */
+object SmartPlaylistEngine {
+    const val MAX_PER_ARTIST = 2
+    const val MAX_PER_ALBUM = 2
+    const val DEFAULT_SIZE = 25
+    const val EXTEND_SIZE = 10
+    const val TEMP_LIKE_DAYS = 7
+    private const val DAY_MS = 86_400_000.0
+
+    private data class Profile(
+        val affinity: Map<Long, Float>,
+        val artistAffinity: Map<String, Float>,
+        val centroid: FloatArray,
+        val negativeCentroid: FloatArray?,
+        val likedCentroid: FloatArray?,
+        val favoriteGenres: Map<String, Float>,
+        val recent24h: Map<Long, Int>,
+        val recent72h: Map<Long, Int>,
+        val lastEventKind: Map<Long, EventKind>,
+        val completeCount: Map<Long, Int>,
+        val playCount: Map<Long, Int>,
+        val activeLikeIds: Set<Long>,
+        val likedTracks: List<Track>,
+        val eventCount: Int,
+        val baseValence: Float,
+        val baseEnergy: Float,
+        val moodLabel: String
+    )
+
+    fun generate(
+        tracks: List<Track>,
+        features: Map<Long, AudioFeatures>,
+        events: List<PlayEvent>,
+        likes: List<TemporaryLike>,
+        nowMs: Long,
+        dateIso: String,
+        size: Int = DEFAULT_SIZE,
+        seed: Long = dateIso.hashCode().toLong(),
+        existing: List<PlaylistEntry> = emptyList(),
+        excludeIds: Set<Long> = emptySet()
+    ): DailyMix {
+        val tracksById = tracks.associateBy { it.id }
+        val featureOf: (Track) -> AudioFeatures = { features[it.id] ?: HeuristicFeatures.fromTrack(it) }
+        val profile = buildProfile(tracks, featureOf, events, likes, nowMs)
+        val selectedIds = HashSet<Long>()
+        selectedIds.addAll(excludeIds)
+        existing.forEach { selectedIds.add(it.trackId) }
+
+        val artistCounts = HashMap<String, Int>()
+        val albumCounts = HashMap<String, Int>()
+        val genreCounts = HashMap<String, Int>()
+        val lastArtists = ArrayDeque<String>()
+        var lastAlbum: String? = null
+        var lastMoodGroup: Int? = null
+        var consecutiveMoodGroup = 0
+
+        fun registerExisting(entry: PlaylistEntry) {
+            val t = tracksById[entry.trackId] ?: return
+            artistCounts.merge(t.artistKey, 1, Int::plus)
+            albumCounts.merge(t.albumKey, 1, Int::plus)
+            genreCounts.merge(t.genreKey, 1, Int::plus)
+            lastArtists.addLast(t.artistKey)
+            while (lastArtists.size > 2) lastArtists.removeFirst()
+            lastAlbum = t.albumKey
+            val group = featureOf(t).mood.group
+            if (lastMoodGroup == group) consecutiveMoodGroup++ else {
+                lastMoodGroup = group
+                consecutiveMoodGroup = 1
+            }
+        }
+        existing.forEach(::registerExisting)
+
+        val totalSize = existing.size + size
+        val maxPerGenre = max(3, ceil(totalSize * 0.20).toInt())
+        val newEntries = ArrayList<PlaylistEntry>()
+
+        for (pos in 0 until size) {
+            val progress = if (totalSize <= 1) 0f else (existing.size + pos).toFloat() / (totalSize - 1).coerceAtLeast(1)
+            val phase = when {
+                progress < 0.25f -> "Familiar"
+                progress < 0.75f -> "Discovery"
+                else -> "Wind-down"
+            }
+            val targetEnergy = (profile.baseEnergy + 0.10f * sin(Math.PI * progress).toFloat() - 0.06f * progress)
+                .coerceIn(0.12f, 0.92f)
+            val targetValence = (profile.baseValence + 0.05f * sin(Math.PI * progress).toFloat() - 0.03f * progress)
+                .coerceIn(0.08f, 0.92f)
+
+            val candidates = tracks.filter { it.id !in selectedIds }
+            if (candidates.isEmpty()) break
+
+            fun allowed(t: Track, strict: Boolean): Boolean {
+                val artist = t.artistKey
+                if ((artistCounts[artist] ?: 0) >= MAX_PER_ARTIST) return false
+                if (lastArtists.isNotEmpty() && lastArtists.last() == artist) return false
+                if (!strict) return true
+                if (lastArtists.size >= 2 && lastArtists.first() == artist) return false
+                if ((albumCounts[t.albumKey] ?: 0) >= MAX_PER_ALBUM) return false
+                if (t.albumKey == lastAlbum) return false
+                if ((genreCounts[t.genreKey] ?: 0) >= maxPerGenre) return false
+                val group = featureOf(t).mood.group
+                if (lastMoodGroup == group && consecutiveMoodGroup >= 2) return false
+                return true
+            }
+
+            var pool = candidates.filter { allowed(it, strict = true) }
+            if (pool.isEmpty()) pool = candidates.filter { allowed(it, strict = false) }
+            if (pool.isEmpty()) break
+
+            var bestTrack: Track? = null
+            var bestScore = Float.NEGATIVE_INFINITY
+            for (t in pool) {
+                val f = featureOf(t)
+                val score = scoreCandidate(
+                    track = t,
+                    f = f,
+                    profile = profile,
+                    phase = phase,
+                    targetEnergy = targetEnergy,
+                    targetValence = targetValence,
+                    seed = seed
+                )
+                if (score > bestScore || (score == bestScore && bestTrack != null && t.id < bestTrack.id)) {
+                    bestScore = score
+                    bestTrack = t
+                }
+            }
+            val chosen = bestTrack ?: break
+            val chosenFeatures = featureOf(chosen)
+            val reason = reasonFor(
+                track = chosen,
+                f = chosenFeatures,
+                profile = profile,
+                phase = phase,
+                targetEnergy = targetEnergy,
+                featureOf = featureOf
+            )
+            val isDiscovery = (profile.playCount[chosen.id] ?: 0) == 0 &&
+                (profile.artistAffinity[chosen.artistKey] ?: 0f) <= 0.1f
+            val entry = PlaylistEntry(
+                trackId = chosen.id,
+                reason = reason,
+                score = bestScore,
+                moodLabel = chosenFeatures.mood.label,
+                isDiscovery = isDiscovery,
+                phase = phase
+            )
+            newEntries.add(entry)
+            selectedIds.add(chosen.id)
+            artistCounts.merge(chosen.artistKey, 1, Int::plus)
+            albumCounts.merge(chosen.albumKey, 1, Int::plus)
+            genreCounts.merge(chosen.genreKey, 1, Int::plus)
+            lastArtists.addLast(chosen.artistKey)
+            while (lastArtists.size > 2) lastArtists.removeFirst()
+            lastAlbum = chosen.albumKey
+            val group = chosenFeatures.mood.group
+            if (lastMoodGroup == group) consecutiveMoodGroup++ else {
+                lastMoodGroup = group
+                consecutiveMoodGroup = 1
+            }
+        }
+
+        val allEntries = existing + newEntries
+        val moodCounts = allEntries.groupingBy { it.moodLabel }.eachCount()
+        val chips = moodCounts.entries
+            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+            .take(3)
+            .map { MoodChip(it.key, (it.value * 100f / allEntries.size.coerceAtLeast(1)).roundToInt()) }
+
+        val hasSignals = profile.eventCount > 0 || profile.activeLikeIds.isNotEmpty()
+        val subtitle = when {
+            allEntries.isEmpty() -> "Add some music to build your mix"
+            !hasSignals -> "${allEntries.size} songs · max 2 per artist · learns as you listen"
+            else -> "${allEntries.size} songs · max 2 per artist · ${profile.moodLabel.lowercase()}"
+        }
+        val analysisNote = when {
+            features.values.any { it.analyzed } -> "Mood estimated from audio analysis + your listening"
+            else -> "Mood estimated from title, genre + your listening"
+        }
+
+        return DailyMix(
+            dateIso = dateIso,
+            title = "Daily Mix 1",
+            subtitle = subtitle,
+            moodLabel = profile.moodLabel,
+            moodChips = chips,
+            entries = allEntries,
+            generatedAtMs = nowMs,
+            basedOnEvents = profile.eventCount + profile.activeLikeIds.size,
+            analysisNote = analysisNote
+        )
+    }
+
+    fun extend(
+        current: DailyMix,
+        tracks: List<Track>,
+        features: Map<Long, AudioFeatures>,
+        events: List<PlayEvent>,
+        likes: List<TemporaryLike>,
+        nowMs: Long,
+        count: Int = EXTEND_SIZE
+    ): DailyMix {
+        val existingIds = current.entries.map { it.trackId }.toSet()
+        val extended = generate(
+            tracks = tracks,
+            features = features,
+            events = events,
+            likes = likes,
+            nowMs = nowMs,
+            dateIso = current.dateIso,
+            size = count,
+            seed = current.dateIso.hashCode().toLong() + current.entries.size * 31L,
+            existing = current.entries,
+            excludeIds = existingIds
+        )
+        return current.copy(
+            entries = extended.entries,
+            subtitle = extended.subtitle,
+            moodChips = extended.moodChips,
+            generatedAtMs = nowMs,
+            basedOnEvents = extended.basedOnEvents,
+            analysisNote = extended.analysisNote
+        )
+    }
+
+    fun similarTracks(
+        seedTrack: Track,
+        tracks: List<Track>,
+        features: Map<Long, AudioFeatures>,
+        limit: Int = 6,
+        excludeIds: Set<Long> = emptySet()
+    ): List<SimilarTrack> {
+        val featureOf: (Track) -> AudioFeatures = { features[it.id] ?: HeuristicFeatures.fromTrack(it) }
+        val seedFeatures = featureOf(seedTrack)
+        val candidates = tracks.asSequence()
+            .filter { it.id != seedTrack.id && it.id !in excludeIds }
+            .map { t ->
+                val f = featureOf(t)
+                val sim = weightedSimilarity(seedFeatures, f)
+                val sameGenre = t.genreKey != "Other" && t.genreKey == seedTrack.genreKey
+                val sameArtist = t.artistKey == seedTrack.artistKey
+                val score = sim + (if (sameGenre) 0.12f else 0f) + (if (sameArtist) 0.04f else 0f)
+                val reason = when {
+                    sameGenre && sim >= 0.80f -> "Same genre · similar mood"
+                    sim >= 0.86f -> "Very similar sound"
+                    sameGenre -> "Same genre"
+                    abs(seedFeatures.valence - f.valence) <= 0.10f -> "Similar mood"
+                    else -> "Close in tempo & energy"
+                }
+                Triple(t, score, reason)
+            }
+            .sortedWith(compareByDescending<Triple<Track, Float, String>> { it.second }.thenBy { it.first.id })
+            .toList()
+
+        val result = ArrayList<SimilarTrack>()
+        val artistCounts = HashMap<String, Int>()
+        for ((t, score, reason) in candidates) {
+            if (result.size >= limit) break
+            if ((artistCounts[t.artistKey] ?: 0) >= 1) continue
+            artistCounts.merge(t.artistKey, 1, Int::plus)
+            result.add(SimilarTrack(t.id, score, reason))
+        }
+        // If the library is small, allow a second song from an artist but never fill with one artist.
+        if (result.size < limit) {
+            val chosen = result.map { it.trackId }.toSet()
+            for ((t, score, reason) in candidates) {
+                if (result.size >= limit) break
+                if (t.id in chosen) continue
+                if ((artistCounts[t.artistKey] ?: 0) >= 2) continue
+                artistCounts.merge(t.artistKey, 1, Int::plus)
+                result.add(SimilarTrack(t.id, score, reason))
+            }
+        }
+        return result
+    }
+
+    fun weightedSimilarity(a: AudioFeatures, b: AudioFeatures): Float {
+        val va = a.vector()
+        val vb = b.vector()
+        val weights = floatArrayOf(1.2f, 1.0f, 0.8f, 0.7f, 0.6f, 0.6f)
+        var sum = 0f
+        var weightSum = 0f
+        for (i in va.indices) {
+            val d = va[i] - vb[i]
+            sum += weights[i] * d * d
+            weightSum += weights[i]
+        }
+        val distance = sqrt(sum / weightSum)
+        return (1f - distance).coerceIn(0f, 1f)
+    }
+
+    private fun buildProfile(
+        tracks: List<Track>,
+        featureOf: (Track) -> AudioFeatures,
+        events: List<PlayEvent>,
+        likes: List<TemporaryLike>,
+        nowMs: Long
+    ): Profile {
+        val affinity = HashMap<Long, Float>()
+        val lastEventKind = HashMap<Long, EventKind>()
+        val lastEventTime = HashMap<Long, Long>()
+        val completeCount = HashMap<Long, Int>()
+        val playCount = HashMap<Long, Int>()
+        val recent24h = HashMap<Long, Int>()
+        val recent72h = HashMap<Long, Int>()
+
+        for (event in events) {
+            val ageDays = ((nowMs - event.timestampMs).coerceAtLeast(0L)) / DAY_MS
+            if (ageDays > 120.0) continue
+            val recency = exp(-ageDays / 30.0).toFloat()
+            val delta = when (event.kind) {
+                EventKind.PLAY -> 0.10f
+                EventKind.COMPLETE -> 1.10f
+                EventKind.SKIP_LATE -> -0.35f
+                EventKind.SKIP_EARLY -> -1.50f
+            } * recency
+            affinity[event.trackId] = (affinity[event.trackId] ?: 0f) + delta
+            if (event.kind == EventKind.PLAY) {
+                playCount.merge(event.trackId, 1, Int::plus)
+                if (ageDays <= 1.0) recent24h.merge(event.trackId, 1, Int::plus)
+                if (ageDays <= 3.0) recent72h.merge(event.trackId, 1, Int::plus)
+            }
+            if (event.kind == EventKind.COMPLETE) completeCount.merge(event.trackId, 1, Int::plus)
+            val previousTime = lastEventTime[event.trackId] ?: Long.MIN_VALUE
+            if (event.timestampMs >= previousTime) {
+                lastEventTime[event.trackId] = event.timestampMs
+                lastEventKind[event.trackId] = event.kind
+            }
+        }
+
+        // The most recent skip/complete is a strong signal about the current taste.
+        for ((trackId, kind) in lastEventKind) {
+            val extra = when (kind) {
+                EventKind.SKIP_EARLY -> -0.80f
+                EventKind.SKIP_LATE -> -0.15f
+                EventKind.COMPLETE -> 0.40f
+                EventKind.PLAY -> 0f
+            }
+            affinity[trackId] = (affinity[trackId] ?: 0f) + extra
+        }
+
+        val activeLikeIds = HashSet<Long>()
+        for (like in likes) {
+            if (like.isActive(nowMs)) {
+                activeLikeIds.add(like.trackId)
+                val remaining = ((like.expiresAtMs - nowMs).coerceAtLeast(0L) / (TEMP_LIKE_DAYS * DAY_MS))
+                    .coerceIn(0.0, 1.0).toFloat()
+                affinity[like.trackId] = (affinity[like.trackId] ?: 0f) + 2.2f * (0.60f + 0.40f * remaining)
+            } else {
+                val expiredDays = ((nowMs - like.expiresAtMs).coerceAtLeast(0L)) / DAY_MS
+                if (expiredDays <= 45.0) {
+                    affinity[like.trackId] = (affinity[like.trackId] ?: 0f) + 0.15f * exp(-expiredDays / 14.0).toFloat()
+                }
+            }
+        }
+        for (id in affinity.keys.toList()) {
+            affinity[id] = affinity[id]!!.coerceIn(-4.5f, 4.5f)
+        }
+
+        val tracksById = tracks.associateBy { it.id }
+        val likedTracks = activeLikeIds.mapNotNull { tracksById[it] }
+        val likedCentroid = if (likedTracks.isNotEmpty()) {
+            averageVector(likedTracks.map { featureOf(it) })
+        } else null
+
+        // Taste centroid: positive-affinity songs plus a small prior from the whole library.
+        val positive = tracks.filter { (affinity[it.id] ?: 0f) > 0.05f }
+        val centroid = if (positive.isEmpty()) {
+            averageVector(tracks.map { featureOf(it) })
+        } else {
+            val weighted = weightedAverageVector(positive.map { featureOf(it) to (affinity[it.id] ?: 0f) })
+            val prior = averageVector(tracks.map { featureOf(it) })
+            blendVectors(weighted, prior, 0.80f)
+        }
+
+        val negative = tracks.filter { (affinity[it.id] ?: 0f) < -0.20f }
+        val negativeCentroid = if (negative.isEmpty()) null else {
+            weightedAverageVector(negative.map { featureOf(it) to -(affinity[it.id] ?: 0f) })
+        }
+
+        val artistAffinity = HashMap<String, Float>()
+        val artistWeights = HashMap<String, Float>()
+        for (t in tracks) {
+            val a = affinity[t.id] ?: 0f
+            if (a != 0f) {
+                artistAffinity[t.artistKey] = (artistAffinity[t.artistKey] ?: 0f) + a
+                artistWeights[t.artistKey] = (artistWeights[t.artistKey] ?: 0f) + 1f
+            }
+        }
+        for (key in artistAffinity.keys.toList()) {
+            artistAffinity[key] = ((artistAffinity[key] ?: 0f) / (artistWeights[key] ?: 1f)).coerceIn(-3f, 3f)
+        }
+
+        val genreScores = HashMap<String, Float>()
+        for (t in tracks) {
+            val a = (affinity[t.id] ?: 0f).coerceAtLeast(0f)
+            if (a > 0f) genreScores.merge(t.genreKey, a, Float::plus)
+        }
+        val maxGenre = genreScores.values.maxOrNull() ?: 1f
+        val favoriteGenres = genreScores.mapValues { (_, v) -> (v / maxGenre).coerceIn(0f, 1f) }
+
+        var baseValence = centroid[0]
+        var baseEnergy = centroid[1]
+        if (likedCentroid != null) {
+            baseValence = 0.70f * baseValence + 0.30f * likedCentroid[0]
+            baseEnergy = 0.70f * baseEnergy + 0.30f * likedCentroid[1]
+        }
+
+        return Profile(
+            affinity = affinity,
+            artistAffinity = artistAffinity,
+            centroid = centroid,
+            negativeCentroid = negativeCentroid,
+            likedCentroid = likedCentroid,
+            favoriteGenres = favoriteGenres,
+            recent24h = recent24h,
+            recent72h = recent72h,
+            lastEventKind = lastEventKind,
+            completeCount = completeCount,
+            playCount = playCount,
+            activeLikeIds = activeLikeIds,
+            likedTracks = likedTracks,
+            eventCount = events.size,
+            baseValence = baseValence.coerceIn(0.05f, 0.95f),
+            baseEnergy = baseEnergy.coerceIn(0.05f, 0.95f),
+            moodLabel = Moods.summaryFor(baseValence, baseEnergy)
+        )
+    }
+
+    private fun scoreCandidate(
+        track: Track,
+        f: AudioFeatures,
+        profile: Profile,
+        phase: String,
+        targetEnergy: Float,
+        targetValence: Float,
+        seed: Long
+    ): Float {
+        val tasteSim = cosine(f.vector(), profile.centroid)
+        val negativeSim = profile.negativeCentroid?.let { cosine(f.vector(), it) } ?: 0f
+        val affinity = profile.affinity[track.id] ?: 0f
+        val affinityNorm = tanh(affinity / 2f)
+        val plays = profile.playCount[track.id] ?: 0
+        val novelty = if (plays == 0) 1f else 1f / (1f + plays * 0.6f)
+        val artistAff = tanh((profile.artistAffinity[track.artistKey] ?: 0f) / 2f)
+        val moodFit = (1f - abs(f.energy - targetEnergy) * 1.15f - abs(f.valence - targetValence) * 0.55f)
+            .coerceIn(0f, 1f)
+        val genreFit = profile.favoriteGenres[track.genreKey] ?: 0f
+        val likeBonus = if (track.id in profile.activeLikeIds) 0.22f else 0f
+
+        val recent24 = profile.recent24h[track.id] ?: 0
+        val recent72 = profile.recent72h[track.id] ?: 0
+        val fatigue = 0.28f * recent24 + 0.08f * max(0, recent72 - recent24)
+
+        val lastKind = profile.lastEventKind[track.id]
+        val skipPenalty = when (lastKind) {
+            EventKind.SKIP_EARLY -> 0.55f
+            EventKind.SKIP_LATE -> 0.12f
+            else -> 0f
+        } + if (affinity < -0.5f) 0.25f else 0f
+
+        val weights = when (phase) {
+            "Familiar" -> floatArrayOf(0.34f, 0.30f, 0.08f, 0.16f, 0.08f, 0.04f)
+            "Discovery" -> floatArrayOf(0.32f, 0.16f, 0.24f, 0.14f, 0.08f, 0.06f)
+            else -> floatArrayOf(0.34f, 0.20f, 0.08f, 0.26f, 0.08f, 0.04f)
+        }
+        var score = weights[0] * tasteSim +
+            weights[1] * affinityNorm +
+            weights[2] * novelty +
+            weights[3] * moodFit +
+            weights[4] * genreFit +
+            weights[5] * artistAff
+        score += likeBonus
+        score -= 0.18f * negativeSim
+        score -= fatigue
+        score -= skipPenalty
+        if (phase == "Wind-down" && f.energy > targetEnergy + 0.10f) {
+            score -= 0.12f * (f.energy - targetEnergy)
+        }
+        if (phase == "Discovery" && plays == 0 && (profile.artistAffinity[track.artistKey] ?: 0f) <= 0.1f) {
+            score += 0.06f
+        }
+        score += deterministicJitter(track.id, seed) * 0.10f
+        return score
+    }
+
+    private fun reasonFor(
+        track: Track,
+        f: AudioFeatures,
+        profile: Profile,
+        phase: String,
+        targetEnergy: Float,
+        featureOf: (Track) -> AudioFeatures
+    ): String {
+        if (track.id in profile.activeLikeIds) return "You liked this for the week"
+        val affinity = profile.affinity[track.id] ?: 0f
+        val completes = profile.completeCount[track.id] ?: 0
+        if (completes > 0 && affinity > 0.5f) return "You usually let this one finish"
+        if ((profile.playCount[track.id] ?: 0) == 0 &&
+            (profile.artistAffinity[track.artistKey] ?: 0f) <= 0.1f
+        ) return "A fresh pick from an artist you haven't played"
+
+        val nearestLiked = profile.likedTracks
+            .map { it to cosine(f.vector(), featureOf(it).vector()) }
+            .maxByOrNull { it.second }
+        if (nearestLiked != null && nearestLiked.second >= 0.93f) {
+            return "Sounds like ${nearestLiked.first.title}"
+        }
+        if (phase == "Wind-down" && f.energy < targetEnergy) return "Eases the mix down"
+        if (phase == "Discovery") return "A small discovery for today"
+        if (f.mood.group == 0) return "Fits your ${profile.moodLabel.lowercase()} mood"
+        if (f.mood.group == 2) return "Adds a little lift to your mix"
+        return "Keeps your mix balanced"
+    }
+
+    private fun cosine(a: FloatArray, b: FloatArray): Float {
+        var dot = 0f
+        var na = 0f
+        var nb = 0f
+        for (i in a.indices) {
+            dot += a[i] * b[i]
+            na += a[i] * a[i]
+            nb += b[i] * b[i]
+        }
+        val denom = sqrt(na * nb)
+        return if (denom < 1e-9f) 0.5f else (dot / denom).coerceIn(0f, 1f)
+    }
+
+    private fun averageVector(features: List<AudioFeatures>): FloatArray {
+        if (features.isEmpty()) return floatArrayOf(0.5f, 0.5f, 0.55f, 0.5f, 0.25f, 0.5f)
+        val out = FloatArray(6)
+        for (f in features) {
+            val v = f.vector()
+            for (i in out.indices) out[i] += v[i]
+        }
+        for (i in out.indices) out[i] /= features.size
+        return out
+    }
+
+    private fun weightedAverageVector(items: List<Pair<AudioFeatures, Float>>): FloatArray {
+        val out = FloatArray(6)
+        var total = 0f
+        for ((f, w) in items) {
+            val v = f.vector()
+            for (i in out.indices) out[i] += v[i] * w
+            total += w
+        }
+        if (total > 1e-9f) for (i in out.indices) out[i] /= total
+        return out
+    }
+
+    private fun blendVectors(a: FloatArray, b: FloatArray, weightA: Float): FloatArray =
+        FloatArray(a.size) { i -> a[i] * weightA + b[i] * (1f - weightA) }
+
+    private fun deterministicJitter(trackId: Long, seed: Long): Float {
+        var x = trackId * 0x9E3779B97F4A7C15uL.toLong() + seed * 0xBF58476D1CE4E5B9uL.toLong()
+        x = x xor (x ushr 30)
+        x *= 0xBF58476D1CE4E5B9uL.toLong()
+        x = x xor (x ushr 27)
+        x *= 0x94D049BB133111EBuL.toLong()
+        x = x xor (x ushr 31)
+        return ((x ushr 40).toInt() and 0xFFFF) / 65535f - 0.5f
+    }
+}

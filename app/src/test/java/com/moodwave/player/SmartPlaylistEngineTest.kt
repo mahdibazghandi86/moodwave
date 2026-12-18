@@ -1,0 +1,206 @@
+package com.moodwave.player
+
+import com.moodwave.player.model.AudioFeatures
+import com.moodwave.player.model.EventKind
+import com.moodwave.player.model.PlayEvent
+import com.moodwave.player.model.TemporaryLike
+import com.moodwave.player.model.Track
+import com.moodwave.player.smart.SmartPlaylistEngine
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SmartPlaylistEngineTest {
+    private val now = 1_800_000_000_000L
+
+    private fun track(
+        id: Long,
+        artist: String,
+        album: String = "Album ${id % 7}",
+        genre: String = "Pop",
+        title: String = "Song $id"
+    ) = Track(
+        id = id,
+        title = title,
+        artist = artist,
+        album = album,
+        albumId = id % 7,
+        durationMs = 200_000L,
+        genre = genre,
+        year = 2020,
+        trackNumber = (id % 10).toInt(),
+        dateAddedSec = 1_700_000_000L,
+        dateModifiedSec = 1_700_000_000L,
+        uri = "content://media/external/audio/media/$id",
+        albumArtUri = "",
+        mimeType = "audio/mpeg"
+    )
+
+    private fun features(valence: Float, energy: Float, tempo: Float = 110f) = AudioFeatures(
+        energy = energy,
+        valence = valence,
+        tempo = tempo,
+        danceability = energy,
+        acousticness = 1f - energy,
+        brightness = valence,
+        loudnessDb = -12f
+    )
+
+    private fun variedLibrary(count: Int): List<Track> =
+        (1..count).map { i -> track(i.toLong(), "Artist $i") }
+
+    private fun variedFeatures(tracks: List<Track>): Map<Long, AudioFeatures> =
+        tracks.associate { t ->
+            val v = ((t.id * 37) % 100) / 100f
+            val e = ((t.id * 61) % 100) / 100f
+            t.id to features(v, e)
+        }
+
+    @Test
+    fun mixRespectsArtistAlbumAndAdjacencyRules() {
+        val starTracks = (1..10).map { i -> track(i.toLong(), "Star", album = "Star Album ${i % 2}") }
+        val others = (11..40).map { i -> track(i.toLong(), "Artist $i", album = "Album $i") }
+        val tracks = starTracks + others
+        val features = tracks.associate { it.id to features(0.5f, 0.5f) }
+
+        val mix = SmartPlaylistEngine.generate(
+            tracks = tracks,
+            features = features,
+            events = emptyList(),
+            likes = emptyList(),
+            nowMs = now,
+            dateIso = "2026-12-18",
+            size = 25,
+            seed = 42L
+        )
+
+        assertEquals(25, mix.entries.size)
+        val byId = tracks.associateBy { it.id }
+        val artists = mix.entries.map { byId.getValue(it.trackId).artistKey }
+        val albums = mix.entries.map { byId.getValue(it.trackId).albumKey }
+
+        val artistCounts = artists.groupingBy { it }.eachCount()
+        assertTrue(artistCounts.values.all { it <= SmartPlaylistEngine.MAX_PER_ARTIST })
+        val albumCounts = albums.groupingBy { it }.eachCount()
+        assertTrue(albumCounts.values.all { it <= SmartPlaylistEngine.MAX_PER_ALBUM })
+        for (i in 1 until artists.size) {
+            assertTrue("adjacent artists must differ", artists[i] != artists[i - 1])
+        }
+        assertEquals(mix.entries.size, mix.entries.map { it.trackId }.toSet().size)
+    }
+
+    @Test
+    fun mixIncludesLikedSongsAndAvoidsEarlySkippedSongs() {
+        val tracks = variedLibrary(40)
+        val features = variedFeatures(tracks)
+        val liked = tracks[0]
+        val skipped = tracks[1]
+        val likes = listOf(
+            TemporaryLike(liked.id, now - 1_000L, now + 5 * 86_400_000L)
+        )
+        val events = listOf(
+            PlayEvent(skipped.id, EventKind.PLAY, 0L, skipped.durationMs, now - 20_000L),
+            PlayEvent(skipped.id, EventKind.SKIP_EARLY, 4_000L, skipped.durationMs, now - 18_000L),
+            PlayEvent(liked.id, EventKind.PLAY, 0L, liked.durationMs, now - 16_000L),
+            PlayEvent(liked.id, EventKind.COMPLETE, liked.durationMs, liked.durationMs, now - 14_000L)
+        )
+
+        val mix = SmartPlaylistEngine.generate(
+            tracks = tracks,
+            features = features,
+            events = events,
+            likes = likes,
+            nowMs = now,
+            dateIso = "2026-12-18",
+            size = 10,
+            seed = 7L
+        )
+
+        val ids = mix.entries.map { it.trackId }
+        assertTrue("liked song should be in the mix", liked.id in ids)
+        assertFalse("early skipped song should be avoided", skipped.id in ids)
+        assertTrue(mix.entries.first { it.trackId == liked.id }.reason.contains("liked"))
+        assertEquals(10, ids.size)
+        assertTrue(mix.basedOnEvents > 0)
+    }
+
+    @Test
+    fun extendKeepsExistingSongsAndAddsNewOnesWithoutBreakingCaps() {
+        val tracks = variedLibrary(60)
+        val features = variedFeatures(tracks)
+        val first = SmartPlaylistEngine.generate(
+            tracks = tracks,
+            features = features,
+            events = emptyList(),
+            likes = emptyList(),
+            nowMs = now,
+            dateIso = "2026-12-18",
+            size = 12,
+            seed = 11L
+        )
+        val extended = SmartPlaylistEngine.extend(
+            current = first,
+            tracks = tracks,
+            features = features,
+            events = emptyList(),
+            likes = emptyList(),
+            nowMs = now,
+            count = 10
+        )
+        assertTrue(extended.entries.size > first.entries.size)
+        val ids = extended.entries.map { it.trackId }
+        assertEquals(ids.size, ids.toSet().size)
+        assertTrue(ids.take(first.entries.size) == first.entries.map { it.trackId })
+        val byId = tracks.associateBy { it.id }
+        val artists = extended.entries.map { byId.getValue(it.trackId).artistKey }
+        assertTrue(artists.groupingBy { it }.eachCount().values.all { it <= SmartPlaylistEngine.MAX_PER_ARTIST })
+        for (i in 1 until artists.size) {
+            assertTrue(artists[i] != artists[i - 1])
+        }
+    }
+
+    @Test
+    fun similarTracksPrefersTheSameMood() {
+        val seed = track(1, "Artist 1")
+        val sadTracks = (2L..5L).map { id -> track(id, "Sad Artist $id", genre = "Acoustic") }
+        val happyTracks = (6L..12L).map { id -> track(id, "Happy Artist $id", genre = "Dance") }
+        val tracks = listOf(seed) + sadTracks + happyTracks
+        val features = buildMap {
+            put(seed.id, features(0.12f, 0.22f, 70f))
+            sadTracks.forEach { put(it.id, features(0.18f, 0.28f, 75f)) }
+            happyTracks.forEach { put(it.id, features(0.92f, 0.88f, 140f)) }
+        }
+
+        val similar = SmartPlaylistEngine.similarTracks(
+            seedTrack = seed,
+            tracks = tracks,
+            features = features,
+            limit = 4
+        )
+
+        assertEquals(4, similar.size)
+        val sadIds = sadTracks.map { it.id }.toSet()
+        assertEquals(sadIds, similar.map { it.trackId }.toSet())
+        assertTrue(similar.all { it.score > 0.9f })
+    }
+
+    @Test
+    fun mixNeverFillsWithOneArtistEvenInASmallLibrary() {
+        val tracks = (1..8).map { i -> track(i.toLong(), "Only Artist", album = "Only Album") }
+        val features = tracks.associate { it.id to features(0.5f, 0.5f) }
+        val mix = SmartPlaylistEngine.generate(
+            tracks = tracks,
+            features = features,
+            events = emptyList(),
+            likes = emptyList(),
+            nowMs = now,
+            dateIso = "2026-12-18",
+            size = 25
+        )
+        val byId = tracks.associateBy { it.id }
+        val artists = mix.entries.map { byId.getValue(it.trackId).artistKey }
+        assertTrue(mix.entries.size <= SmartPlaylistEngine.MAX_PER_ARTIST)
+        assertTrue(artists.groupingBy { it }.eachCount().values.all { it <= SmartPlaylistEngine.MAX_PER_ARTIST })
+    }
+}

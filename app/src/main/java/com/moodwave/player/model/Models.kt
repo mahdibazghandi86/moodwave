@@ -1,0 +1,223 @@
+package com.moodwave.player.model
+
+import kotlin.math.pow
+import kotlin.math.roundToInt
+
+enum class Mood(val label: String) {
+    SAD("Sad"),
+    MELANCHOLIC("Melancholic"),
+    CALM("Calm"),
+    BALANCED("Balanced"),
+    UPLIFTING("Uplifting"),
+    ENERGETIC("Energetic");
+
+    val group: Int
+        get() = when (this) {
+            SAD, MELANCHOLIC, CALM -> 0
+            BALANCED -> 1
+            UPLIFTING, ENERGETIC -> 2
+        }
+}
+
+data class Track(
+    val id: Long,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val albumId: Long,
+    val durationMs: Long,
+    val genre: String,
+    val year: Int,
+    val trackNumber: Int,
+    val dateAddedSec: Long,
+    val dateModifiedSec: Long,
+    val uri: String,
+    val albumArtUri: String,
+    val mimeType: String
+) {
+    val key: String get() = id.toString()
+    val artistKey: String get() = artist.trim().lowercase().ifBlank { "unknown artist" }
+    val albumKey: String get() = artistKey + "|" + album.trim().lowercase().ifBlank { "unknown album" }
+    val genreKey: String get() = normalizeGenre(genre)
+
+    companion object {
+        fun normalizeGenre(raw: String): String {
+            val cleaned = raw.trim().lowercase()
+            if (cleaned.isBlank() || cleaned == "<unknown>" || cleaned == "unknown") return "Other"
+            return cleaned.substringBefore(';').substringBefore(',').trim().ifBlank { "Other" }
+                .replaceFirstChar { it.uppercase() }
+        }
+    }
+}
+
+data class AudioFeatures(
+    val energy: Float,
+    val valence: Float,
+    val tempo: Float,
+    val danceability: Float,
+    val acousticness: Float,
+    val brightness: Float,
+    val loudnessDb: Float,
+    val instrumentalness: Float = 0.2f,
+    val analyzed: Boolean = false,
+    val source: String = "heuristic"
+) {
+    val mood: Mood get() = Moods.of(this)
+
+    fun vector(): FloatArray = floatArrayOf(
+        valence,
+        energy,
+        (tempo / 200f).coerceIn(0f, 1f),
+        danceability,
+        acousticness,
+        brightness
+    )
+
+    fun valencePercent(): Int = (valence * 100f).roundToInt().coerceIn(0, 100)
+
+    companion object {
+        val DEFAULT = AudioFeatures(
+            energy = 0.5f,
+            valence = 0.5f,
+            tempo = 110f,
+            danceability = 0.5f,
+            acousticness = 0.25f,
+            brightness = 0.5f,
+            loudnessDb = -16f,
+            instrumentalness = 0.2f
+        )
+    }
+}
+
+object Moods {
+    fun of(features: AudioFeatures): Mood {
+        val v = features.valence.coerceIn(0f, 1f)
+        val e = features.energy.coerceIn(0f, 1f)
+        return when {
+            v < 0.34f && e < 0.58f -> Mood.SAD
+            v < 0.43f -> Mood.MELANCHOLIC
+            e < 0.36f && v < 0.64f -> Mood.CALM
+            v > 0.60f && e > 0.68f -> Mood.ENERGETIC
+            v > 0.60f -> Mood.UPLIFTING
+            e > 0.76f -> Mood.ENERGETIC
+            else -> Mood.BALANCED
+        }
+    }
+
+    fun summaryFor(valence: Float, energy: Float): String = when {
+        valence < 0.38f && energy < 0.55f -> "Mostly sad & slow"
+        valence < 0.45f -> "Mostly melancholic"
+        energy < 0.40f -> "Mostly calm"
+        valence > 0.60f && energy > 0.65f -> "Mostly happy & energetic"
+        valence > 0.56f -> "Mostly uplifting"
+        energy > 0.70f -> "Mostly high-energy"
+        else -> "Balanced moods"
+    }
+}
+
+enum class EventKind {
+    PLAY,
+    SKIP_EARLY,
+    SKIP_LATE,
+    COMPLETE
+}
+
+data class PlayEvent(
+    val trackId: Long,
+    val kind: EventKind,
+    val positionMs: Long,
+    val durationMs: Long,
+    val timestampMs: Long
+)
+
+data class TemporaryLike(
+    val trackId: Long,
+    val createdAtMs: Long,
+    val expiresAtMs: Long
+) {
+    fun isActive(nowMs: Long): Boolean = expiresAtMs > nowMs
+
+    fun remainingDays(nowMs: Long): Int {
+        val left = expiresAtMs - nowMs
+        if (left <= 0L) return 0
+        return ((left + 86_399_000L) / 86_400_000L).toInt()
+    }
+}
+
+data class EqBand(val frequency: String, val name: String)
+
+object EqualizerPresets {
+    val bands: List<EqBand> = listOf(
+        EqBand("60 Hz", "Bass"),
+        EqBand("230 Hz", "Low"),
+        EqBand("910 Hz", "Mid"),
+        EqBand("3.6 kHz", "High"),
+        EqBand("14 kHz", "Air")
+    )
+
+    val presets: Map<String, List<Float>> = linkedMapOf(
+        "Flat" to listOf(0f, 0f, 0f, 0f, 0f),
+        "Bass" to listOf(7f, 4f, 1f, 0f, 0f),
+        "Vocal" to listOf(-2f, 0f, 4f, 3f, 1f),
+        "Treble" to listOf(0f, 0f, 1f, 4f, 7f),
+        "Rock" to listOf(5f, 2f, -1f, 2f, 5f),
+        "Electronic" to listOf(6f, 2f, 0f, 3f, 6f),
+        "Acoustic" to listOf(2f, 1f, 2f, 3f, 2f)
+    )
+}
+
+data class PlaybackSettings(
+    val speed: Float = 1f,
+    val pitchSemitones: Float = 0f,
+    val eqGains: List<Float> = listOf(0f, 0f, 0f, 0f, 0f),
+    val bassBoost: Float = 0f,
+    val virtualizer: Float = 0f,
+    val preset: String = "Flat"
+) {
+    val pitchFactor: Float get() = 2.0.pow(pitchSemitones / 12.0).toFloat()
+    val isDefault: Boolean
+        get() = speed == 1f && pitchSemitones == 0f && eqGains.all { it == 0f } &&
+            bassBoost == 0f && virtualizer == 0f
+
+    fun withEqGains(gains: List<Float>): PlaybackSettings {
+        val normalized = List(5) { i -> (gains.getOrElse(i) { 0f }).coerceIn(-12f, 12f) }
+        val matchingPreset = EqualizerPresets.presets.entries
+            .firstOrNull { (_, values) -> values.indices.all { normalized[it] == values[it] } }
+            ?.key ?: "Custom"
+        return copy(eqGains = normalized, preset = matchingPreset)
+    }
+}
+
+data class PlaylistEntry(
+    val trackId: Long,
+    val reason: String,
+    val score: Float,
+    val moodLabel: String,
+    val isDiscovery: Boolean,
+    val phase: String
+)
+
+data class MoodChip(val label: String, val percent: Int)
+
+data class DailyMix(
+    val dateIso: String,
+    val title: String = "Daily Mix 1",
+    val subtitle: String,
+    val moodLabel: String,
+    val moodChips: List<MoodChip> = emptyList(),
+    val entries: List<PlaylistEntry> = emptyList(),
+    val generatedAtMs: Long = 0L,
+    val basedOnEvents: Int = 0,
+    val analysisNote: String = ""
+)
+
+data class SimilarTrack(
+    val trackId: Long,
+    val score: Float,
+    val reason: String
+)
+
+data class SearchResult(
+    val tracks: List<Track>,
+    val matchedMood: String? = null
+)
