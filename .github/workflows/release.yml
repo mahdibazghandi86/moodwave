@@ -17,7 +17,11 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: android-actions/setup-android@v3
+      - name: Prepare Android SDK
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platforms;android-37" > /dev/null || true
       - name: Build release APK
         run: bash ./gradlew :app:assembleRelease :app:testDebugUnitTest --console=plain
       - name: Upload APK to the release
