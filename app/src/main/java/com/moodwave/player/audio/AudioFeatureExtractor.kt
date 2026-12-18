@@ -147,10 +147,11 @@ object AudioFeatureExtractor {
                 0.05f * (1f - zcrNorm)
         )
         val valence = clamp01(
-            0.46f + 0.30f * modeScore +
-                0.20f * (tempoNorm - 0.5f) +
-                0.15f * (energy - 0.5f) +
-                0.10f * (brightness - 0.5f)
+            0.46f + 0.34f * modeScore +
+                0.22f * (tempoNorm - 0.5f) +
+                0.14f * (energy - 0.5f) +
+                0.10f * (brightness - 0.5f) +
+                0.08f * (highRatio - 0.5f)
         )
         val danceability = clamp01(
             0.45f * beatStrength +
@@ -167,6 +168,41 @@ object AudioFeatureExtractor {
             brightness = brightness,
             loudnessDb = rmsDb,
             instrumentalness = 0.25f,
+            analyzed = true,
+            source = "audio"
+        )
+    }
+
+    /**
+     * Analyzes three sections of the song (start, middle, end) and averages
+     * them, so intros and outros do not dominate the mood estimate.
+     */
+    fun analyzeSections(samples: FloatArray, sampleRate: Int = ANALYSIS_SAMPLE_RATE): AudioFeatures {
+        if (samples.size < FRAME_SIZE * 6) return analyze(samples, sampleRate)
+        val third = samples.size / 3
+        val parts = listOf(
+            samples.copyOfRange(0, third),
+            samples.copyOfRange(third, third * 2),
+            samples.copyOfRange(third * 2, samples.size)
+        )
+        val results = parts.map { analyze(it, sampleRate) }
+        val weights = floatArrayOf(0.30f, 0.45f, 0.25f)
+        var energy = 0f; var valence = 0f; var dance = 0f; var acous = 0f; var bright = 0f; var loud = 0f
+        results.forEachIndexed { i, f ->
+            val w = weights[i]
+            energy += f.energy * w; valence += f.valence * w; dance += f.danceability * w
+            acous += f.acousticness * w; bright += f.brightness * w; loud += f.loudnessDb * w
+        }
+        val middle = results[1]
+        return AudioFeatures(
+            energy = clamp01(energy),
+            valence = clamp01(valence),
+            tempo = middle.tempo,
+            danceability = clamp01(dance),
+            acousticness = clamp01(acous),
+            brightness = clamp01(bright),
+            loudnessDb = loud,
+            instrumentalness = middle.instrumentalness,
             analyzed = true,
             source = "audio"
         )
@@ -330,6 +366,7 @@ object HeuristicFeatures {
     private val sadWords = listOf(
         "sad", "cry", "tears", "lonely", "alone", "goodbye", "miss", "broken", "heartbreak",
         "pain", "hurt", "regret", "sorry", "funeral", "death", "lost", "without you", "depress",
+        "blue", "numb", "empty", "fall apart", "wasted", "hopeless", "crying", "sorrow",
         "غم", "غمگین", "اشک", "گریه", "تنهایی", "تنهام", "تنهای", "جدایی", "خداحافظ", "دلتنگ",
         "دلتنگی", "بی‌وفا", "بی وفا", "درد", "زخم", "شکسته", "مرگ", "افسوس", "پشیمون", "پشیمان",
         "دوری", "نبودت", "یادت", "پایان", "تاریک", "سکوت", "انتظار", "بی‌کس", "بی کس", "جدایی"
@@ -337,6 +374,7 @@ object HeuristicFeatures {
     private val happyWords = listOf(
         "happy", "dance", "party", "sun", "shine", "smile", "joy", "love", "good", "fun",
         "celebrate", "summer", "beautiful", "alive", "rise", "win", "together", "holiday",
+        "blessed", "grateful", "free", "fly", "golden", "magic", "sunny", "laugh",
         "شاد", "شادی", "جشن", "تولد", "عروسی", "رقص", "آفتاب", "خنده", "خوشحال", "شکر",
         "مست", "پایکوبی", "عید", "نوروز", "بهار", "عاشقانه", "بهترین", "خوب", "زیبا", "پرواز",
         "آزادی", "امید", "لبخند"

@@ -3,16 +3,8 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- White cloud on black background -->
     <path
-        android:fillColor="#1DB954"
-        android:pathData="M54,24a30,30 0,1 0,0.1 0z" />
-    <path
-        android:fillColor="#121212"
-        android:pathData="M45,40 L45,68 L49,68 L49,47 L62,44 L62,64 L66,64 L66,39 Z" />
-    <path
-        android:fillColor="#121212"
-        android:pathData="M45,40 L66,35 L66,40 L45,45 Z" />
-    <path
-        android:fillColor="#121212"
-        android:pathData="M43,68a5,4 0,1 0,0.1 0zM60,64a5,4 0,1 0,0.1 0z" />
+        android:fillColor="#FFFFFF"
+        android:pathData="M32,82 C20,82 13,74 13,64 C13,55 19,49 27,47 C30,36 40,29 51,29 C63,29 73,38 76,49 C85,51 91,58 91,67 C91,76 84,82 75,82 Z" />
 </vector>

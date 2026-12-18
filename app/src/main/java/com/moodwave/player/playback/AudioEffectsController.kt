@@ -49,7 +49,8 @@ class AudioEffectsController {
     fun apply(settings: PlaybackSettings) {
         runCatching {
             equalizer?.let { eq ->
-                val enabled = settings.eqGains.any { abs(it) > 0.05f }
+                // The equalizer stays off unless the user turns it on in settings.
+                val enabled = settings.eqEnabled && settings.eqGains.any { abs(it) > 0.05f }
                 eq.setEnabled(enabled)
                 for (b in 0 until eq.numberOfBands) {
                     val hz = bandCentersHz.getOrElse(b) { 1000f }

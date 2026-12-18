@@ -25,7 +25,23 @@ class AppRepository(context: Context) {
     private val events = ArrayList<PlayEvent>()
     private val likes = LinkedHashMap<Long, TemporaryLike>()
     private val features = HashMap<Long, AudioFeatures>()
+    private val dislikeSet = LinkedHashSet<Long>()
+    private val disabledFolderSet = LinkedHashSet<String>()
+    private val lyricMap = HashMap<Long, String>()
+    private val moodOverrideMap = HashMap<Long, String>()
     private var savedMix: DailyMix? = null
+
+    private val _dislikes = MutableStateFlow<Set<Long>>(emptySet())
+    val dislikes: StateFlow<Set<Long>> = _dislikes
+
+    private val _disabledFolders = MutableStateFlow<Set<String>>(emptySet())
+    val disabledFolders: StateFlow<Set<String>> = _disabledFolders
+
+    private val _lyrics = MutableStateFlow<Map<Long, String>>(emptyMap())
+    val lyrics: StateFlow<Map<Long, String>> = _lyrics
+
+    private val _moodOverrides = MutableStateFlow<Map<Long, String>>(emptyMap())
+    val moodOverrides: StateFlow<Map<Long, String>> = _moodOverrides
 
     private val _settings = MutableStateFlow(PlaybackSettings())
     val settings: StateFlow<PlaybackSettings> = _settings
@@ -69,8 +85,11 @@ class AppRepository(context: Context) {
         likes[trackId]?.takeIf { it.isActive(nowMs) }
     }
 
-    /** Returns the active like after the toggle, or null if the like was removed. */
-    fun toggleLike(trackId: Long, nowMs: Long): TemporaryLike? {
+    /**
+     * Returns the active like after the toggle, or null if the like was removed.
+     * In the smart mix a like is temporary (7 days). In a normal playlist it stays.
+     */
+    fun toggleLike(trackId: Long, nowMs: Long, temporary: Boolean = true): TemporaryLike? {
         val result: TemporaryLike? = synchronized(lock) {
             val existing = likes[trackId]
             if (existing != null && existing.isActive(nowMs)) {
@@ -81,7 +100,7 @@ class AppRepository(context: Context) {
                 val created = TemporaryLike(
                     trackId = trackId,
                     createdAtMs = nowMs,
-                    expiresAtMs = nowMs + TEMP_LIKE_MS
+                    expiresAtMs = if (temporary) nowMs + TEMP_LIKE_MS else Long.MAX_VALUE
                 )
                 likes[trackId] = created
                 persistLikes()
@@ -90,6 +109,61 @@ class AppRepository(context: Context) {
         }
         _signalVersion.value = _signalVersion.value + 1
         return result
+    }
+
+    // -------------------------------------------------------------- dislikes
+
+    fun toggleDislike(trackId: Long): Boolean {
+        val disliked: Boolean = synchronized(lock) {
+            if (dislikeSet.contains(trackId)) dislikeSet.remove(trackId) else dislikeSet.add(trackId)
+            persistSets()
+            dislikeSet.contains(trackId)
+        }
+        _dislikes.value = synchronized(lock) { dislikeSet.toSet() }
+        _signalVersion.value = _signalVersion.value + 1
+        return disliked
+    }
+
+    fun setDislike(trackId: Long, value: Boolean) {
+        synchronized(lock) {
+            if (value) dislikeSet.add(trackId) else dislikeSet.remove(trackId)
+            persistSets()
+        }
+        _dislikes.value = synchronized(lock) { dislikeSet.toSet() }
+        _signalVersion.value = _signalVersion.value + 1
+    }
+
+    // ----------------------------------------------------------- folders
+
+    fun setFolderEnabled(folder: String, enabled: Boolean) {
+        synchronized(lock) {
+            if (enabled) disabledFolderSet.remove(folder) else disabledFolderSet.add(folder)
+            persistSets()
+        }
+        _disabledFolders.value = synchronized(lock) { disabledFolderSet.toSet() }
+    }
+
+    // -------------------------------------------------------------- lyrics
+
+    fun lyricOf(trackId: Long): String? = synchronized(lock) { lyricMap[trackId] }
+
+    fun setLyric(trackId: Long, text: String) {
+        synchronized(lock) {
+            if (text.isBlank()) lyricMap.remove(trackId) else lyricMap[trackId] = text.trim()
+            persistLyrics()
+        }
+        _lyrics.value = synchronized(lock) { HashMap(lyricMap) }
+    }
+
+    // ------------------------------------------------------- mood overrides
+
+    fun setMoodOverride(trackId: Long, moodName: String?) {
+        synchronized(lock) {
+            if (moodName == null) moodOverrideMap.remove(trackId) else moodOverrideMap[trackId] = moodName
+            persistOverrides()
+        }
+        _moodOverrides.value = synchronized(lock) { HashMap(moodOverrideMap) }
+        _signalVersion.value = _signalVersion.value + 1
     }
 
     // -------------------------------------------------------------- features
@@ -224,7 +298,9 @@ class AppRepository(context: Context) {
                     eqGains = gains,
                     bassBoost = o.optDouble("bass", 0.0).toFloat(),
                     virtualizer = o.optDouble("virt", 0.0).toFloat(),
-                    preset = o.optString("preset", "Flat")
+                    preset = o.optString("preset", "Flat"),
+                    eqEnabled = o.optBoolean("eqOn", false),
+                    accent = o.optString("accent", "green")
                 )
             }
         }
@@ -233,6 +309,43 @@ class AppRepository(context: Context) {
                 savedMix = mixFromJson(JSONObject(raw))
             }
         }
+        runCatching {
+            prefs.getString(KEY_SETS, null)?.let { raw ->
+                val o = JSONObject(raw)
+                o.optJSONArray("dislikes")?.let { arr ->
+                    for (i in 0 until arr.length()) dislikeSet.add(arr.getLong(i))
+                }
+                o.optJSONArray("folders")?.let { arr ->
+                    for (i in 0 until arr.length()) disabledFolderSet.add(arr.getString(i))
+                }
+            }
+        }
+        runCatching {
+            prefs.getString(KEY_LYRICS, null)?.let { raw ->
+                val o = JSONObject(raw)
+                val keys = o.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val id = key.toLongOrNull() ?: continue
+                    o.optString(key).takeIf { it.isNotBlank() }?.let { lyricMap[id] = it }
+                }
+            }
+        }
+        runCatching {
+            prefs.getString(KEY_OVERRIDES, null)?.let { raw ->
+                val o = JSONObject(raw)
+                val keys = o.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val id = key.toLongOrNull() ?: continue
+                    o.optString(key).takeIf { it.isNotBlank() }?.let { moodOverrideMap[id] = it }
+                }
+            }
+        }
+        _dislikes.value = dislikeSet.toSet()
+        _disabledFolders.value = disabledFolderSet.toSet()
+        _lyrics.value = HashMap(lyricMap)
+        _moodOverrides.value = HashMap(moodOverrideMap)
     }
 
     private fun persistEvents() {
@@ -268,6 +381,30 @@ class AppRepository(context: Context) {
             .put("bass", s.bassBoost.toDouble())
             .put("virt", s.virtualizer.toDouble())
             .put("preset", s.preset)
+            .put("eqOn", s.eqEnabled)
+            .put("accent", s.accent)
+    }
+
+    private fun persistSets() {
+        val disArr = JSONArray()
+        for (id in dislikeSet) disArr.put(id)
+        val foldArr = JSONArray()
+        for (folder in disabledFolderSet) foldArr.put(folder)
+        prefs.edit()
+            .putString(KEY_SETS, JSONObject().put("dislikes", disArr).put("folders", foldArr).toString())
+            .apply()
+    }
+
+    private fun persistLyrics() {
+        val o = JSONObject()
+        for ((id, text) in lyricMap) o.put(id.toString(), text)
+        prefs.edit().putString(KEY_LYRICS, o.toString()).apply()
+    }
+
+    private fun persistOverrides() {
+        val o = JSONObject()
+        for ((id, mood) in moodOverrideMap) o.put(id.toString(), mood)
+        prefs.edit().putString(KEY_OVERRIDES, o.toString()).apply()
     }
 
     private fun mixToJson(mix: DailyMix): JSONObject {
@@ -345,5 +482,8 @@ class AppRepository(context: Context) {
         private const val KEY_FEATURES = "audio_features_v1"
         private const val KEY_MIX = "daily_mix_v1"
         private const val KEY_SETTINGS = "playback_settings_v1"
+        private const val KEY_SETS = "sets_v1"
+        private const val KEY_LYRICS = "lyrics_v1"
+        private const val KEY_OVERRIDES = "mood_overrides_v1"
     }
 }

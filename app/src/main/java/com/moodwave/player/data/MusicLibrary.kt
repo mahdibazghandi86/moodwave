@@ -45,6 +45,11 @@ object MusicLibrary {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             baseProjection.add(MediaStore.Audio.Media.GENRE)
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            baseProjection.add(MediaStore.Audio.Media.RELATIVE_PATH)
+        } else {
+            baseProjection.add(MediaStore.Audio.Media.DATA)
+        }
 
         val selection = buildString {
             append(MediaStore.Audio.Media.IS_MUSIC).append(" != 0 AND ")
@@ -96,6 +101,11 @@ object MusicLibrary {
             val genreCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 c.getColumnIndex(MediaStore.Audio.Media.GENRE)
             } else -1
+            val folderCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                c.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
+            } else {
+                c.getColumnIndex(MediaStore.Audio.Media.DATA)
+            }
 
             while (c.moveToNext()) {
                 val id = c.getLong(idCol)
@@ -118,6 +128,7 @@ object MusicLibrary {
                         albumId
                     ).toString()
                 } else ""
+                val folder = folderOf(c, folderCol)
                 tracks.add(
                     Track(
                         id = id,
@@ -133,12 +144,26 @@ object MusicLibrary {
                         dateModifiedSec = dateModified,
                         uri = uri,
                         albumArtUri = artUri,
-                        mimeType = mime
+                        mimeType = mime,
+                        folder = folder
                     )
                 )
             }
         }
         return tracks.sortedWith(compareBy<Track> { it.title.lowercase() }.thenBy { it.artist.lowercase() })
+    }
+
+    private fun folderOf(c: Cursor, col: Int): String {
+        if (col < 0) return "Other"
+        val raw = c.getString(col)?.trim().orEmpty()
+        if (raw.isBlank()) return "Other"
+        // RELATIVE_PATH looks like "Music/Pop/" and DATA like a full file path.
+        val parts = raw.trim('/', '\\').split('/', '\\').filter { it.isNotBlank() }
+        if (parts.isEmpty()) return "Other"
+        // A file path (DATA column) ends with a file name, so take the parent.
+        val looksLikeFile = parts.last().contains('.')
+        val folder = if (looksLikeFile) parts.getOrNull(parts.size - 2) ?: "Other" else parts.last()
+        return folder.ifBlank { "Other" }
     }
 
     private fun cleanName(raw: String?, fallback: String): String {

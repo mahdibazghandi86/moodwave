@@ -6,7 +6,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import com.moodwave.player.model.Mood
 
-val SpotifyGreen = Color(0xFF1DB954)
+/** Accent colors the user can pick from settings. */
+val AccentColors: Map<String, Pair<String, Color>> = linkedMapOf(
+    "green" to ("Green" to Color(0xFF1DB954)),
+    "blue" to ("Blue" to Color(0xFF3B82F6)),
+    "purple" to ("Purple" to Color(0xFF8E2DE2)),
+    "red" to ("Red" to Color(0xFFE5484D)),
+    "orange" to ("Orange" to Color(0xFFF97316)),
+    "pink" to ("Pink" to Color(0xFFEC4899))
+)
+
+/** Current accent color. Set from the theme setting before composition. */
+var SpotifyGreen: Color = AccentColors.getValue("green").second
 val AppBackground = Color(0xFF121212)
 val AppSurface = Color(0xFF1E1E1E)
 val AppSurfaceHigh = Color(0xFF282828)
@@ -32,8 +43,11 @@ private val WaveColors = darkColorScheme(
 )
 
 @Composable
-fun MoodwaveTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = WaveColors, content = content)
+fun MoodwaveTheme(accent: String = "green", content: @Composable () -> Unit) {
+    val color = AccentColors[accent]?.second ?: AccentColors.getValue("green").second
+    SpotifyGreen = color
+    val scheme = WaveColors.copy(primary = color)
+    MaterialTheme(colorScheme = scheme, content = content)
 }
 
 /** Top-to-bottom gradient for the now playing screen, one palette per mood. */

@@ -236,7 +236,8 @@ object SmartPlaylistEngine {
         events: List<PlayEvent>,
         likes: List<TemporaryLike>,
         nowMs: Long,
-        count: Int = EXTEND_SIZE
+        count: Int = EXTEND_SIZE,
+        excludeIds: Set<Long> = emptySet()
     ): DailyMix {
         val existingIds = current.entries.map { it.trackId }.toSet()
         val extended = generate(
@@ -249,7 +250,7 @@ object SmartPlaylistEngine {
             size = count,
             seed = current.dateIso.hashCode().toLong() + current.entries.size * 31L,
             existing = current.entries,
-            excludeIds = existingIds
+            excludeIds = existingIds + excludeIds
         )
         return current.copy(
             entries = extended.entries,

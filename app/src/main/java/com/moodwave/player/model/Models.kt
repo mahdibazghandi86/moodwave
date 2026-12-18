@@ -33,7 +33,8 @@ data class Track(
     val dateModifiedSec: Long,
     val uri: String,
     val albumArtUri: String,
-    val mimeType: String
+    val mimeType: String,
+    val folder: String = ""
 ) {
     val key: String get() = id.toString()
     val artistKey: String get() = artist.trim().lowercase().ifBlank { "unknown artist" }
@@ -115,6 +116,19 @@ object Moods {
     }
 }
 
+/** Returns features that point at the mood the user chose manually. */
+fun AudioFeatures.forMood(mood: Mood): AudioFeatures {
+    val (v, e) = when (mood) {
+        Mood.SAD -> 0.15f to 0.30f
+        Mood.MELANCHOLIC -> 0.33f to 0.45f
+        Mood.CALM -> 0.52f to 0.22f
+        Mood.BALANCED -> 0.50f to 0.50f
+        Mood.UPLIFTING -> 0.72f to 0.55f
+        Mood.ENERGETIC -> 0.75f to 0.85f
+    }
+    return copy(valence = v, energy = e, source = "manual", analyzed = true)
+}
+
 enum class EventKind {
     PLAY,
     SKIP_EARLY,
@@ -140,7 +154,8 @@ data class TemporaryLike(
     fun remainingDays(nowMs: Long): Int {
         val left = expiresAtMs - nowMs
         if (left <= 0L) return 0
-        return ((left + 86_399_000L) / 86_400_000L).toInt()
+        val days = (left + 86_399_000L) / 86_400_000L
+        return days.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     }
 }
 
@@ -172,11 +187,15 @@ data class PlaybackSettings(
     val eqGains: List<Float> = listOf(0f, 0f, 0f, 0f, 0f),
     val bassBoost: Float = 0f,
     val virtualizer: Float = 0f,
-    val preset: String = "Flat"
+    val preset: String = "Flat",
+    /** Equalizer is off by default; the user turns it on from settings. */
+    val eqEnabled: Boolean = false,
+    /** Accent color key for the theme (see Theme.kt accent colors). */
+    val accent: String = "green"
 ) {
     val pitchFactor: Float get() = 2.0.pow(pitchSemitones / 12.0).toFloat()
     val isDefault: Boolean
-        get() = speed == 1f && pitchSemitones == 0f && eqGains.all { it == 0f } &&
+        get() = speed == 1f && pitchSemitones == 0f && !eqEnabled &&
             bassBoost == 0f && virtualizer == 0f
 
     fun withEqGains(gains: List<Float>): PlaybackSettings {
@@ -184,7 +203,7 @@ data class PlaybackSettings(
         val matchingPreset = EqualizerPresets.presets.entries
             .firstOrNull { (_, values) -> values.indices.all { normalized[it] == values[it] } }
             ?.key ?: "Custom"
-        return copy(eqGains = normalized, preset = matchingPreset)
+        return copy(eqGains = normalized, preset = matchingPreset, eqEnabled = true)
     }
 }
 

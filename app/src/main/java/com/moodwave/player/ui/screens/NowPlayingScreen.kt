@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,12 +30,16 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.ThumbDown
+import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,7 +56,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.moodwave.player.audio.HeuristicFeatures
-import com.moodwave.player.model.Mood
 import com.moodwave.player.ui.PlayerViewModel
 import com.moodwave.player.ui.components.AlbumArt
 import com.moodwave.player.ui.components.TrackRow
@@ -58,6 +63,11 @@ import com.moodwave.player.ui.components.formatTime
 import com.moodwave.player.ui.theme.SpotifyGreen
 import com.moodwave.player.ui.theme.moodGradient
 
+/**
+ * Full-screen player. Page 0 is the song. Swipe left to see the queue:
+ * the smart Daily Mix when it is playing, otherwise the normal playlist,
+ * followed by songs that sound like the current one.
+ */
 @Composable
 fun NowPlayingScreen(viewModel: PlayerViewModel, onClose: () -> Unit) {
     val track by viewModel.currentTrack.collectAsStateWithLifecycle()
@@ -66,20 +76,28 @@ fun NowPlayingScreen(viewModel: PlayerViewModel, onClose: () -> Unit) {
     val duration by viewModel.durationMs.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val likedDetails by viewModel.likedDetails.collectAsStateWithLifecycle()
+    val dislikes by viewModel.dislikes.collectAsStateWithLifecycle()
     val features by viewModel.features.collectAsStateWithLifecycle()
+    val moodOverrides by viewModel.moodOverrides.collectAsStateWithLifecycle()
+    val lyrics by viewModel.lyrics.collectAsStateWithLifecycle()
     val tracks by viewModel.tracks.collectAsStateWithLifecycle()
+    val queue by viewModel.queue.collectAsStateWithLifecycle()
     val current = track ?: return
 
     var showSettings by remember { mutableStateOf(false) }
+    var showLyrics by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableStateOf<Float?>(null) }
-    val mood = remember(current.id, features) {
-        features[current.id]?.mood ?: HeuristicFeatures.fromTrack(current).mood
-    }
+    val mood = remember(current.id, features, moodOverrides) { viewModel.moodOf(current) }
     val gradient = moodGradient(mood)
-    val similar = remember(current.id, tracks, features) { viewModel.similarFor(current) }
+    val similar = remember(current.id, tracks, features, moodOverrides) { viewModel.similarFor(current) }
     val fraction = scrubFraction ?: if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
     val like = likedDetails[current.id]
+    val disliked = current.id in dislikes
     val speedInfo = speedLabel(settings)
+    val isSmart = remember(queue, features) { viewModel.isSmartQueue() }
+    val queueLabel = remember(queue, features) { viewModel.queueLabel() }
+    val lyric = lyrics[current.id]
+    val pagerState = rememberPagerState(initialPage = 0) { 3 }
 
     Box(
         modifier = Modifier
@@ -88,9 +106,9 @@ fun NowPlayingScreen(viewModel: PlayerViewModel, onClose: () -> Unit) {
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
+        Column(Modifier.fillMaxSize()) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onClose) {
@@ -103,7 +121,7 @@ fun NowPlayingScreen(viewModel: PlayerViewModel, onClose: () -> Unit) {
                 }
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        text = "PLAYING FROM DAILY MIX",
+                        text = queueLabel.uppercase(),
                         color = Color.White.copy(alpha = 0.75f),
                         fontSize = 10.sp,
                         letterSpacing = 1.sp
@@ -126,155 +144,336 @@ fun NowPlayingScreen(viewModel: PlayerViewModel, onClose: () -> Unit) {
                 }
             }
 
-            Column(
-                modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())
-            ) {
-                Spacer(Modifier.height(10.dp))
-                Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    AlbumArt(
-                        uri = current.albumArtUri,
-                        modifier = Modifier.fillMaxWidth().aspectRatio(1f),
-                        corner = 12.dp,
-                        seed = current.id.hashCode()
+            HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
+                when (page) {
+                    0 -> PlayerPage(
+                        viewModel = viewModel,
+                        current = current,
+                        moodLabel = mood.label,
+                        gradient = gradient,
+                        isPlaying = isPlaying,
+                        position = position,
+                        duration = duration,
+                        fraction = fraction,
+                        scrubFraction = scrubFraction,
+                        onScrub = { scrubFraction = it },
+                        onScrubDone = {
+                            scrubFraction?.let { value ->
+                                if (duration > 0) viewModel.playback.seekTo((value * duration).toLong())
+                            }
+                            scrubFraction = null
+                        },
+                        like = like != null,
+                        likedDays = like?.remainingDays(System.currentTimeMillis()) ?: 0,
+                        disliked = disliked,
+                        speedInfo = speedInfo,
+                        hasLyric = lyric != null,
+                        onLike = { viewModel.toggleLike(current.id) },
+                        onDislike = { viewModel.toggleDislike(current.id) },
+                        onLyrics = { showLyrics = true },
+                        onSettings = { showSettings = true }
+                    )
+                    1 -> QueuePage(
+                        viewModel = viewModel,
+                        currentId = current.id,
+                        queueLabel = queueLabel,
+                        isSmart = isSmart,
+                        queue = queue
+                    )
+                    else -> SimilarPage(
+                        viewModel = viewModel,
+                        current = current,
+                        similar = similar
                     )
                 }
-                Spacer(Modifier.height(18.dp))
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = current.title,
-                            color = Color.White,
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = "${current.artist} · ${mood.label}",
-                            color = Color.White.copy(alpha = 0.75f),
-                            fontSize = 14.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        IconButton(onClick = { viewModel.toggleLike(current.id) }) {
-                            Icon(
-                                imageVector = if (like != null) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                                contentDescription = if (like != null) "Remove temporary like" else "Like for 7 days",
-                                tint = if (like != null) SpotifyGreen else Color.White,
-                                modifier = Modifier.size(28.dp)
-                            )
-                        }
-                        if (like != null) {
-                            val days = like.remainingDays(System.currentTimeMillis())
-                            Text("${days}d left", color = Color.White.copy(alpha = 0.7f), fontSize = 10.sp)
-                        }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-
-                Slider(
-                    value = fraction,
-                    onValueChange = { scrubFraction = it },
-                    onValueChangeFinished = {
-                        scrubFraction?.let { value ->
-                            if (duration > 0) viewModel.playback.seekTo((value * duration).toLong())
-                        }
-                        scrubFraction = null
-                    },
-                    colors = SliderDefaults.colors(
-                        thumbColor = Color.White,
-                        activeTrackColor = Color.White,
-                        inactiveTrackColor = Color.White.copy(alpha = 0.28f)
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    val shownPosition = scrubFraction?.let { (it * duration).toLong() } ?: position
-                    Text(formatTime(shownPosition), color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp)
-                    Text(formatTime(duration), color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp)
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    if (speedInfo.isNotBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(Color.White.copy(alpha = 0.16f))
-                                .clickable { showSettings = true }
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            Text(speedInfo, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                        }
-                    } else {
-                        Spacer(Modifier.width(64.dp))
-                    }
-                    IconButton(onClick = { viewModel.playback.previous() }, modifier = Modifier.size(56.dp)) {
-                        Icon(
-                            imageVector = Icons.Default.SkipPrevious,
-                            contentDescription = "Previous",
-                            tint = Color.White,
-                            modifier = Modifier.size(38.dp)
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(64.dp)
-                            .clip(CircleShape)
-                            .background(Color.White)
-                            .clickable { viewModel.playback.togglePlayPause() },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = if (isPlaying) "Pause" else "Play",
-                            tint = Color.Black,
-                            modifier = Modifier.size(36.dp)
-                        )
-                    }
-                    IconButton(onClick = { viewModel.playback.next() }, modifier = Modifier.size(56.dp)) {
-                        Icon(
-                            imageVector = Icons.Default.SkipNext,
-                            contentDescription = "Next",
-                            tint = Color.White,
-                            modifier = Modifier.size(38.dp)
-                        )
-                    }
-                    Spacer(Modifier.width(64.dp))
-                }
-
-                if (similar.isNotEmpty()) {
-                    Spacer(Modifier.height(12.dp))
-                    Text("More like this", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Text(
-                        text = "Songs with a similar mood and sound",
-                        color = Color.White.copy(alpha = 0.65f),
-                        fontSize = 12.sp
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    similar.forEach { (similarTrack, reason) ->
-                        TrackRow(
-                            track = similarTrack,
-                            subtitle = "${similarTrack.artist} · $reason",
-                            isCurrent = similarTrack.id == current.id
-                        ) {
-                            viewModel.playSimilar(current.id, similarTrack.id)
-                        }
-                    }
-                }
-                Spacer(Modifier.height(24.dp))
             }
         }
     }
 
     if (showSettings) {
         SettingsSheet(viewModel = viewModel, onDismiss = { showSettings = false })
+    }
+
+    if (showLyrics && lyric != null) {
+        AlertDialog(
+            onDismissRequest = { showLyrics = false },
+            containerColor = Color(0xFF1E1E1E),
+            title = { Text(current.title, color = Color.White) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(lyric, color = Color.White, fontSize = 14.sp)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showLyrics = false }) {
+                    Text("Close", color = SpotifyGreen)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun PlayerPage(
+    viewModel: PlayerViewModel,
+    current: com.moodwave.player.model.Track,
+    moodLabel: String,
+    gradient: List<Color>,
+    isPlaying: Boolean,
+    position: Long,
+    duration: Long,
+    fraction: Float,
+    scrubFraction: Float?,
+    onScrub: (Float?) -> Unit,
+    onScrubDone: () -> Unit,
+    like: Boolean,
+    likedDays: Int,
+    disliked: Boolean,
+    speedInfo: String,
+    hasLyric: Boolean,
+    onLike: () -> Unit,
+    onDislike: () -> Unit,
+    onLyrics: () -> Unit,
+    onSettings: () -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp)
+    ) {
+        Spacer(Modifier.height(4.dp))
+        Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+            AlbumArt(
+                uri = current.albumArtUri,
+                modifier = Modifier.fillMaxWidth().aspectRatio(1f),
+                corner = 12.dp,
+                seed = current.id.hashCode()
+            )
+        }
+        Spacer(Modifier.height(18.dp))
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = current.title,
+                    color = Color.White,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "${current.artist} · $moodLabel",
+                    color = Color.White.copy(alpha = 0.75f),
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                IconButton(onClick = onLike) {
+                    Icon(
+                        imageVector = if (like) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                        contentDescription = if (like) "Remove like" else "Like",
+                        tint = if (like) SpotifyGreen else Color.White,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+                if (like) {
+                    Text(
+                        text = if (likedDays > 3650) "Liked" else "${likedDays}d left",
+                        color = Color.White.copy(alpha = 0.7f),
+                        fontSize = 10.sp
+                    )
+                }
+            }
+            IconButton(onClick = onDislike) {
+                Icon(
+                    imageVector = if (disliked) Icons.Default.ThumbDown else Icons.Default.ThumbUp,
+                    contentDescription = if (disliked) "Remove dislike" else "Dislike",
+                    tint = if (disliked) SpotifyGreen else Color.White,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+
+        Slider(
+            value = fraction,
+            onValueChange = { onScrub(it) },
+            onValueChangeFinished = onScrubDone,
+            colors = SliderDefaults.colors(
+                thumbColor = Color.White,
+                activeTrackColor = Color.White,
+                inactiveTrackColor = Color.White.copy(alpha = 0.28f)
+            ),
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            val shownPosition = scrubFraction?.let { (it * duration).toLong() } ?: position
+            Text(formatTime(shownPosition), color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp)
+            Text(formatTime(duration), color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp)
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            if (speedInfo.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.16f))
+                        .clickable { onSettings() }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text(speedInfo, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                }
+            } else {
+                Spacer(Modifier.width(64.dp))
+            }
+            IconButton(onClick = { viewModel.playback.previous() }, modifier = Modifier.size(56.dp)) {
+                Icon(
+                    imageVector = Icons.Default.SkipPrevious,
+                    contentDescription = "Previous",
+                    tint = Color.White,
+                    modifier = Modifier.size(38.dp)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(64.dp)
+                    .clip(CircleShape)
+                    .background(Color.White)
+                    .clickable { viewModel.playback.togglePlayPause() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    contentDescription = if (isPlaying) "Pause" else "Play",
+                    tint = Color.Black,
+                    modifier = Modifier.size(36.dp)
+                )
+            }
+            IconButton(onClick = { viewModel.playback.next() }, modifier = Modifier.size(56.dp)) {
+                Icon(
+                    imageVector = Icons.Default.SkipNext,
+                    contentDescription = "Next",
+                    tint = Color.White,
+                    modifier = Modifier.size(38.dp)
+                )
+            }
+            Spacer(Modifier.width(64.dp))
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (hasLyric) {
+                Text(
+                    text = "Lyrics",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.16f))
+                        .clickable { onLyrics() }
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                )
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = "Swipe left for the queue and similar songs",
+            color = Color.White.copy(alpha = 0.5f),
+            fontSize = 11.sp,
+            modifier = Modifier.align(Alignment.CenterHorizontally)
+        )
+        Spacer(Modifier.height(10.dp))
+    }
+}
+
+@Composable
+private fun QueuePage(
+    viewModel: PlayerViewModel,
+    currentId: Long,
+    queueLabel: String,
+    isSmart: Boolean,
+    queue: List<com.moodwave.player.model.Track>
+) {
+    val currentIndex = queue.indexOfFirst { it.id == currentId }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+    ) {
+        Spacer(Modifier.height(8.dp))
+        Text(queueLabel, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Text(
+            text = if (isSmart) "Your smart playlist for today" else "The playlist you are playing",
+            color = Color.White.copy(alpha = 0.65f),
+            fontSize = 12.sp
+        )
+        Spacer(Modifier.height(10.dp))
+        if (queue.isEmpty()) {
+            Text("No songs in the queue.", color = Color.White.copy(alpha = 0.65f), fontSize = 13.sp)
+        }
+        queue.forEachIndexed { index, track ->
+            TrackRow(
+                track = track,
+                subtitle = buildString {
+                    append(track.artist)
+                    if (index == currentIndex) append(" · Now playing")
+                },
+                isCurrent = track.id == currentId
+            ) {
+                viewModel.playQueueAt(index)
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun SimilarPage(
+    viewModel: PlayerViewModel,
+    current: com.moodwave.player.model.Track,
+    similar: List<Pair<com.moodwave.player.model.Track, String>>
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+    ) {
+        Spacer(Modifier.height(8.dp))
+        Text("More like this", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Text(
+            text = "Songs with a similar mood and sound",
+            color = Color.White.copy(alpha = 0.65f),
+            fontSize = 12.sp
+        )
+        Spacer(Modifier.height(10.dp))
+        if (similar.isEmpty()) {
+            Text(
+                "No similar songs found. Add more music to your library.",
+                color = Color.White.copy(alpha = 0.65f),
+                fontSize = 13.sp
+            )
+        }
+        similar.forEach { (similarTrack, reason) ->
+            TrackRow(
+                track = similarTrack,
+                subtitle = "${similarTrack.artist} · $reason",
+                isCurrent = similarTrack.id == current.id
+            ) {
+                viewModel.playSimilar(current.id, similarTrack.id)
+            }
+        }
+        Spacer(Modifier.height(24.dp))
     }
 }

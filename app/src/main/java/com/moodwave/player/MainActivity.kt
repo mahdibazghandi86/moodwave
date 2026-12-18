@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Search
@@ -39,6 +40,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.moodwave.player.ui.LibraryFilter
 import com.moodwave.player.ui.PlayerViewModel
 import com.moodwave.player.ui.components.MiniPlayer
+import com.moodwave.player.ui.screens.FoldersScreen
 import com.moodwave.player.ui.screens.HomeScreen
 import com.moodwave.player.ui.screens.LibraryScreen
 import com.moodwave.player.ui.screens.NowPlayingScreen
@@ -51,7 +53,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            MoodwaveTheme {
+            val app = application as MoodwaveApp
+            val accent by app.repository.settings.collectAsStateWithLifecycle()
+            MoodwaveTheme(accent = accent.accent) {
                 MoodwaveRoot()
             }
         }
@@ -114,6 +118,13 @@ private fun MoodwaveRoot(viewModel: PlayerViewModel = viewModel()) {
                             label = { Text("Your Library") },
                             colors = navColors()
                         )
+                        NavigationBarItem(
+                            selected = tab == 3,
+                            onClick = { tab = 3 },
+                            icon = { Icon(Icons.Default.Folder, contentDescription = "Folders") },
+                            label = { Text("Folders") },
+                            colors = navColors()
+                        )
                     }
                 }
             }
@@ -130,7 +141,8 @@ private fun MoodwaveRoot(viewModel: PlayerViewModel = viewModel()) {
                         onRequestPermission = { audioLauncher.launch(audioPermission) }
                     )
                     1 -> SearchScreen(viewModel, onOpenPlayer = { showPlayer = true })
-                    else -> LibraryScreen(viewModel, onOpenPlayer = { showPlayer = true })
+                    2 -> LibraryScreen(viewModel, onOpenPlayer = { showPlayer = true })
+                    else -> FoldersScreen(viewModel, onOpenPlayer = { showPlayer = true })
                 }
             }
         }

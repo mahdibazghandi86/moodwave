@@ -13,6 +13,7 @@ import com.moodwave.player.model.Mood
 import com.moodwave.player.model.PlaybackSettings
 import com.moodwave.player.model.TemporaryLike
 import com.moodwave.player.model.Track
+import com.moodwave.player.model.forMood
 import com.moodwave.player.smart.SmartPlaylistEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -37,7 +38,16 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     val hasPermission = MutableStateFlow(MusicLibrary.hasAudioPermission(app))
     val loading = MutableStateFlow(false)
+    /** Visible tracks: songs in disabled folders are hidden. */
     val tracks = MutableStateFlow<List<Track>>(emptyList())
+    private var rawTracks: List<Track> = emptyList()
+    /** Folder name -> song count, for the Folders tab. */
+    val folders = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val dislikes: StateFlow<Set<Long>> = repo.dislikes
+    val disabledFolders: StateFlow<Set<String>> = repo.disabledFolders
+    val lyrics: StateFlow<Map<Long, String>> = repo.lyrics
+    val moodOverrides: StateFlow<Map<Long, String>> = repo.moodOverrides
+    val queue: StateFlow<List<Track>> = playback.queue
     val features = MutableStateFlow<Map<Long, AudioFeatures>>(repo.featuresSnapshot())
     val mix = MutableStateFlow<DailyMix?>(repo.loadMix()?.takeIf { it.dateIso == today() })
     val likedIds = MutableStateFlow<Set<Long>>(emptySet())
@@ -89,7 +99,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             loading.value = true
             try {
                 val loaded = withContext(Dispatchers.IO) { MusicLibrary.loadTracks(app) }
-                tracks.value = loaded
+                rawTracks = loaded
+                applyFolderFilter()
                 // Every song gets heuristic features immediately so the mix can be built fast.
                 val current = repo.featuresSnapshot()
                 val missing = loaded.filter { it.id !in current }
@@ -120,18 +131,53 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         regenerateMix()
     }
 
+    /** Features with the user's manual mood fixes applied. */
+    fun effectiveFeatures(): Map<Long, AudioFeatures> {
+        val base = repo.featuresSnapshot()
+        val overrides = repo.moodOverrides.value
+        if (overrides.isEmpty()) return base
+        val out = HashMap(base)
+        for ((id, moodName) in overrides) {
+            val mood = runCatching { Mood.valueOf(moodName) }.getOrNull() ?: continue
+            val original = out[id] ?: HeuristicFeatures.fromTrack(
+                rawTracks.firstOrNull { it.id == id } ?: continue
+            )
+            out[id] = original.forMood(mood)
+        }
+        return out
+    }
+
+    private fun applyFolderFilter() {
+        val disabled = repo.disabledFolders.value
+        val visible = if (disabled.isEmpty()) rawTracks else rawTracks.filter { it.folder !in disabled }
+        tracks.value = visible
+        folders.value = rawTracks.groupingBy { it.folder }.eachCount()
+    }
+
+    fun setFolderEnabled(folder: String, enabled: Boolean) {
+        repo.setFolderEnabled(folder, enabled)
+        applyFolderFilter()
+        regenerateMix()
+    }
+
+    fun playFolder(folder: String) {
+        val list = tracks.value.filter { it.folder == folder }
+        if (list.isNotEmpty()) playback.playTracks(list, 0)
+    }
+
     private fun regenerateMix() {
         val all = tracks.value
         if (all.isEmpty()) return
         val date = today()
         val generated = SmartPlaylistEngine.generate(
             tracks = all,
-            features = repo.featuresSnapshot(),
+            features = effectiveFeatures(),
             events = repo.eventsSnapshot(),
             likes = repo.likesSnapshot(),
             nowMs = System.currentTimeMillis(),
             dateIso = date,
-            seed = date.hashCode().toLong() * 31L + repo.signalVersion.value
+            seed = date.hashCode().toLong() * 31L + repo.signalVersion.value,
+            excludeIds = repo.dislikes.value
         )
         repo.saveMix(generated)
         mix.value = generated
@@ -145,10 +191,11 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         val extended = SmartPlaylistEngine.extend(
             current = current,
             tracks = all,
-            features = repo.featuresSnapshot(),
+            features = effectiveFeatures(),
             events = repo.eventsSnapshot(),
             likes = repo.likesSnapshot(),
-            nowMs = System.currentTimeMillis()
+            nowMs = System.currentTimeMillis(),
+            excludeIds = repo.dislikes.value
         )
         val newEntries = extended.entries.drop(current.entries.size)
         if (newEntries.isEmpty()) return emptyList()
@@ -193,11 +240,52 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             .mapNotNull { s -> byId[s.trackId]?.let { it to s.reason } }
     }
 
-    fun moodOf(track: Track): Mood =
-        features.value[track.id]?.mood ?: HeuristicFeatures.fromTrack(track).mood
+    /** True when the current queue is the smart Daily Mix. */
+    fun isSmartQueue(): Boolean {
+        val q = playback.queue.value
+        if (q.isEmpty()) return false
+        val mixIds = mix.value?.entries?.map { it.trackId }?.toSet() ?: return false
+        return q.count { it.id in mixIds } >= (q.size * 0.8).toInt()
+    }
+
+    /** Label for the queue: smart mix, a folder, or the whole library. */
+    fun queueLabel(): String {
+        if (isSmartQueue()) return "Daily Mix (smart)"
+        val q = playback.queue.value
+        if (q.isEmpty()) return "Your playlist"
+        val firstFolder = q.firstOrNull()?.folder?.takeIf { it.isNotBlank() }
+        val sameFolder = firstFolder != null && q.all { it.folder == firstFolder }
+        return if (sameFolder) "Folder: $firstFolder" else "Your playlist"
+    }
+
+    fun playQueueAt(index: Int) {
+        val q = playback.queue.value
+        if (index in q.indices) playback.playTracks(q, index)
+    }
+
+    fun toggleDislike(trackId: Long) {
+        repo.toggleDislike(trackId)
+    }
+
+    fun setMoodOverride(trackId: Long, mood: Mood?) {
+        repo.setMoodOverride(trackId, mood?.name)
+        features.value = repo.featuresSnapshot()
+    }
+
+    fun setLyric(trackId: Long, text: String) {
+        repo.setLyric(trackId, text)
+    }
+
+    fun moodOf(track: Track): Mood {
+        val overrides = moodOverrides.value
+        val forced = overrides[track.id]?.let { runCatching { Mood.valueOf(it) }.getOrNull() }
+        if (forced != null) return forced
+        return features.value[track.id]?.mood ?: HeuristicFeatures.fromTrack(track).mood
+    }
 
     fun toggleLike(trackId: Long) {
-        repo.toggleLike(trackId, System.currentTimeMillis())
+        // Likes are temporary in the smart mix and stay in a normal playlist.
+        repo.toggleLike(trackId, System.currentTimeMillis(), temporary = isSmartQueue())
         refreshLikes()
     }
 

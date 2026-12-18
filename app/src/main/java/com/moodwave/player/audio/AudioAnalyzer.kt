@@ -81,7 +81,7 @@ class AudioAnalyzer(context: Context, private val repo: AppRepository) {
         val features = try {
             val samples = PcmDecoder.decode(appContext, Uri.parse(track.uri))
             if (samples != null && samples.size >= 4096) {
-                val audio = AudioFeatureExtractor.analyze(samples)
+                val audio = AudioFeatureExtractor.analyzeSections(samples)
                 audioAnalyzed++
                 AudioFeatureExtractor.mergeWithHint(audio, hint)
             } else {
