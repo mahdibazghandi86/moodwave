@@ -77,13 +77,9 @@ private fun MoodwaveRoot(viewModel: PlayerViewModel = viewModel()) {
     val audioLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         viewModel.onPermissionResult(granted)
     }
-    val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     LaunchedEffect(Unit) {
         if (!hasPermission) audioLauncher.launch(audioPermission)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
     }
 
     BackHandler(enabled = showPlayer) { showPlayer = false }

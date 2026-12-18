@@ -1,8 +1,6 @@
 package com.moodwave.player.playback
 
 import android.content.Context
-import android.content.Intent
-import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -68,16 +66,6 @@ class PlaybackManager(context: Context, private val repo: AppRepository) {
     private var endedHandled = false
     private var onQueueEnded: (() -> List<Track>)? = null
 
-    /**
-     * True after the media session service has built its session. Playback is
-     * only started once this is true, so the player never starts playing
-     * before the notification handler exists. Starting the player first and
-     * creating the service later made Android kill the app (foreground
-     * service deadline) and the notification never appeared.
-     */
-    private var serviceReady = false
-    private var pendingStart: (() -> Unit)? = null
-
     init {
         runCatching { effects.attach(player.audioSessionId) }
         scope.launch {
@@ -106,19 +94,6 @@ class PlaybackManager(context: Context, private val repo: AppRepository) {
         }
     }
 
-    /** Called by the service once its session exists. */
-    fun notifyServiceReady() {
-        serviceReady = true
-        val pending = pendingStart
-        pendingStart = null
-        pending?.invoke()
-    }
-
-    /** Called when the service goes away so the next play starts it again. */
-    fun notifyServiceDestroyed() {
-        serviceReady = false
-    }
-
     fun setQueueEndedListener(listener: (() -> List<Track>)?) {
         onQueueEnded = listener
     }
@@ -132,25 +107,10 @@ class PlaybackManager(context: Context, private val repo: AppRepository) {
         activeTrack = null
         activeFinalized = true
         endedHandled = false
-        val startPlayback = {
-            player.setMediaItems(tracks.map { toMediaItem(it) }, safeIndex, 0L)
-            player.prepare()
-            player.play()
-            startActive(tracks[safeIndex])
-        }
-        // Start the service first; play only after its session is ready.
-        if (serviceReady) {
-            startPlayback()
-        } else {
-            pendingStart = startPlayback
-            // If the service cannot start (for example the app is in the
-            // background), fall back to playing without the notification
-            // instead of not playing at all.
-            if (!startNotificationService()) {
-                pendingStart = null
-                startPlayback()
-            }
-        }
+        player.setMediaItems(tracks.map { toMediaItem(it) }, safeIndex, 0L)
+        player.prepare()
+        player.play()
+        startActive(tracks[safeIndex])
     }
 
     fun togglePlayPause() {
@@ -162,30 +122,7 @@ class PlaybackManager(context: Context, private val repo: AppRepository) {
         if (player.playbackState == Player.STATE_ENDED) {
             player.seekTo(0, 0L)
         }
-        val resume = { player.play() }
-        if (serviceReady) {
-            resume()
-        } else {
-            pendingStart = resume
-            if (!startNotificationService()) {
-                pendingStart = null
-                resume()
-            }
-        }
-    }
-
-    /**
-     * Starts the media session service so the notification with controls
-     * appears. Returns false when Android refuses (app in the background).
-     */
-    private fun startNotificationService(): Boolean {
-        return try {
-            val intent = Intent(appContext, PlaybackService::class.java)
-            ContextCompat.startForegroundService(appContext, intent)
-            true
-        } catch (_: Exception) {
-            false
-        }
+        player.play()
     }
 
     fun next() {
