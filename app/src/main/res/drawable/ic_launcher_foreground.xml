@@ -1,10 +1,26 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- White cloud on black background -->
+    <!-- Soft cloud mark inside the adaptive icon safe zone -->
+    <path android:pathData="M35,53 H73 A10,10 0 0 1 83,63 V63 A10,10 0 0 1 73,73 H35 A10,10 0 0 1 25,63 V63 A10,10 0 0 1 35,53 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54"
+                android:startY="25"
+                android:endX="54"
+                android:endY="74"
+                android:startColor="#FFFFFFFF"
+                android:endColor="#FFE9E9E9" />
+        </aapt:attr>
+    </path>
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M32,82 C20,82 13,74 13,64 C13,55 19,49 27,47 C30,36 40,29 51,29 C63,29 73,38 76,49 C85,51 91,58 91,67 C91,76 84,82 75,82 Z" />
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M47,32 A17.5,17.5 0 1 0 47,67 A17.5,17.5 0 1 0 47,32 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M67,39 A13.5,13.5 0 1 0 67,66 A13.5,13.5 0 1 0 67,39 Z" />
 </vector>
