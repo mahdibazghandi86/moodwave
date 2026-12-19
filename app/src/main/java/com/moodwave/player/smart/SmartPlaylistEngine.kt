@@ -59,6 +59,8 @@ object SmartPlaylistEngine {
         val negativeCentroid: FloatArray?,
         val likedCentroid: FloatArray?,
         val favoriteGenres: Map<String, Float>,
+        /** All tags (genre tags, custom tags and the mood label) of each song. */
+        val tagsByTrackId: Map<Long, List<String>>,
         val recent24h: Map<Long, Int>,
         val recent72h: Map<Long, Int>,
         val lastEventKind: Map<Long, EventKind>,
@@ -74,7 +76,9 @@ object SmartPlaylistEngine {
         val moodLabel: String,
         /** Moods the mix is built for; dislikes are strong only in this mood group. */
         val moodContext: Mood,
-        val strongDislikedIds: Set<Long>
+        val strongDislikedIds: Set<Long>,
+        /** Songs in the favorites list (permanent heart). */
+        val lovedIds: Set<Long>
     )
 
     fun generate(
@@ -89,11 +93,12 @@ object SmartPlaylistEngine {
         existing: List<PlaylistEntry> = emptyList(),
         excludeIds: Set<Long> = emptySet(),
         dislikes: List<MoodDislike> = emptyList(),
-        seedTrack: Track? = null
+        seedTrack: Track? = null,
+        tagOverrides: Map<Long, List<String>> = emptyMap()
     ): DailyMix {
         val tracksById = tracks.associateBy { it.id }
         val featureOf: (Track) -> AudioFeatures = { features[it.id] ?: HeuristicFeatures.fromTrack(it) }
-        val profile = buildProfile(tracks, featureOf, events, likes, nowMs, dislikes)
+        val profile = buildProfile(tracks, featureOf, events, likes, nowMs, dislikes, tagOverrides)
         val selectedIds = HashSet<Long>()
         selectedIds.addAll(excludeIds)
         // Songs disliked in this mood are left out for now; dislikes from other moods only nudge the score.
@@ -111,7 +116,8 @@ object SmartPlaylistEngine {
         fun register(t: Track) {
             artistCounts.merge(t.artistKey, 1, Int::plus)
             albumCounts.merge(t.albumKey, 1, Int::plus)
-            genreCounts.merge(t.genreKey, 1, Int::plus)
+            // Every tag of the song counts toward its tag cap, so a multi-tag song is capped by each tag.
+            topicTagsOf(t, tagOverrides).forEach { tag -> genreCounts.merge(tag, 1, Int::plus) }
             lastArtists.addLast(t.artistKey)
             while (lastArtists.size > ARTIST_WINDOW) lastArtists.removeFirst()
             lastAlbum = t.albumKey
@@ -124,7 +130,8 @@ object SmartPlaylistEngine {
         existing.forEach { entry -> tracksById[entry.trackId]?.let(::register) }
 
         val seedVec = seedTrack?.let { featureOf(it).vector() }
-        val seedGenre = seedTrack?.takeIf { it.genreKey != "Other" }?.genreKey
+        val seedTags = seedTrack?.let { topicTagsOf(it, tagOverrides).filter { tag -> tag != "Other" }.toSet() }
+            ?.takeIf { it.isNotEmpty() }
         val anchor = if (existing.isEmpty()) {
             seedTrack?.takeIf {
                 it.id in tracksById && it.id !in selectedIds && it.id !in profile.strongDislikedIds
@@ -146,7 +153,7 @@ object SmartPlaylistEngine {
                 targetValence = profile.baseValence,
                 seed = seed,
                 seedVec = seedVec,
-                seedGenre = seedGenre
+                seedTags = seedTags
             ) + 0.5f
             newEntries.add(
                 PlaylistEntry(
@@ -186,7 +193,7 @@ object SmartPlaylistEngine {
                 if (lastArtists.size >= ARTIST_WINDOW && lastArtists.first() == artist) return false
                 if ((albumCounts[t.albumKey] ?: 0) >= MAX_PER_ALBUM) return false
                 if (t.albumKey == lastAlbum) return false
-                if ((genreCounts[t.genreKey] ?: 0) >= maxPerGenre) return false
+                if (topicTagsOf(t, tagOverrides).any { (genreCounts[it] ?: 0) >= maxPerGenre }) return false
                 val group = featureOf(t).mood.group
                 if (lastMoodGroup == group && consecutiveMoodGroup >= 2) return false
                 return true
@@ -209,7 +216,7 @@ object SmartPlaylistEngine {
                     targetValence = targetValence,
                     seed = seed,
                     seedVec = seedVec,
-                    seedGenre = seedGenre
+                    seedTags = seedTags
                 )
                 if (score > bestScore || (score == bestScore && bestTrack != null && t.id < bestTrack.id)) {
                     bestScore = score
@@ -283,7 +290,8 @@ object SmartPlaylistEngine {
         nowMs: Long,
         count: Int = EXTEND_SIZE,
         excludeIds: Set<Long> = emptySet(),
-        dislikes: List<MoodDislike> = emptyList()
+        dislikes: List<MoodDislike> = emptyList(),
+        tagOverrides: Map<Long, List<String>> = emptyMap()
     ): DailyMix {
         val existingIds = current.entries.map { it.trackId }.toSet()
         val extended = generate(
@@ -297,7 +305,8 @@ object SmartPlaylistEngine {
             seed = current.dateIso.hashCode().toLong() + current.entries.size * 31L,
             existing = current.entries,
             excludeIds = existingIds + excludeIds,
-            dislikes = dislikes
+            dislikes = dislikes,
+            tagOverrides = tagOverrides
         )
         return current.copy(
             entries = extended.entries,
@@ -317,10 +326,13 @@ object SmartPlaylistEngine {
         limit: Int = 6,
         excludeIds: Set<Long> = emptySet(),
         dislikes: List<MoodDislike> = emptyList(),
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        tagOverrides: Map<Long, List<String>> = emptyMap()
     ): List<SimilarTrack> {
         val featureOf: (Track) -> AudioFeatures = { features[it.id] ?: HeuristicFeatures.fromTrack(it) }
         val seedFeatures = featureOf(seedTrack)
+        val seedGenreTags = seedTrack.genreKeys.filter { it != "Other" }.toSet()
+        val seedExtraTags = (tagOverrides[seedTrack.id] ?: emptyList()).toSet()
         val contextGroup = seedFeatures.mood.group
         val strongDisliked = dislikes
             .filter { isStrongDislike(it, contextGroup, nowMs) }
@@ -331,15 +343,17 @@ object SmartPlaylistEngine {
             .map { t ->
                 val f = featureOf(t)
                 val sim = weightedSimilarity(seedFeatures, f)
-                val sameGenre = t.genreKey != "Other" && t.genreKey == seedTrack.genreKey
+                val sharedGenre = t.genreKeys.any { it != "Other" && it in seedGenreTags }
+                val sharedTag = sharedGenre || (tagOverrides[t.id] ?: emptyList()).any { it in seedExtraTags }
                 val sameArtist = t.artistKey == seedTrack.artistKey
                 val sameMood = f.mood.group == seedFeatures.mood.group
-                val score = sim + (if (sameGenre) 0.12f else 0f) + (if (sameArtist) 0.04f else 0f) +
+                val score = sim + (if (sharedTag) 0.12f else 0f) + (if (sameArtist) 0.04f else 0f) +
                     (if (sameMood) 0.05f else 0f)
                 val reason = when {
-                    sameGenre && sim >= 0.80f -> "Same genre · similar mood"
+                    sharedGenre && sim >= 0.80f -> "Same genre · similar mood"
                     sim >= 0.86f -> "Very similar sound"
-                    sameGenre -> "Same genre"
+                    sharedGenre -> "Same genre"
+                    sharedTag -> "Shares a tag"
                     abs(seedFeatures.valence - f.valence) <= 0.10f -> "Similar mood"
                     else -> "Close in tempo & energy"
                 }
@@ -391,7 +405,8 @@ object SmartPlaylistEngine {
         events: List<PlayEvent>,
         likes: List<TemporaryLike>,
         nowMs: Long,
-        dislikes: List<MoodDislike> = emptyList()
+        dislikes: List<MoodDislike> = emptyList(),
+        tagOverrides: Map<Long, List<String>> = emptyMap()
     ): Profile {
         val affinity = HashMap<Long, Float>()
         val lastEventKind = HashMap<Long, EventKind>()
@@ -454,12 +469,18 @@ object SmartPlaylistEngine {
         }
 
         val activeLikeIds = HashSet<Long>()
+        val lovedIds = HashSet<Long>()
         for (like in likes) {
             if (like.isActive(nowMs)) {
                 activeLikeIds.add(like.trackId)
-                val remaining = ((like.expiresAtMs - nowMs).coerceAtLeast(0L) / (TEMP_LIKE_DAYS * DAY_MS))
-                    .coerceIn(0.0, 1.0).toFloat()
-                affinity[like.trackId] = (affinity[like.trackId] ?: 0f) + 2.2f * (0.60f + 0.40f * remaining)
+                if (like.isLoved) {
+                    lovedIds.add(like.trackId)
+                    affinity[like.trackId] = (affinity[like.trackId] ?: 0f) + 2.6f
+                } else {
+                    val remaining = ((like.expiresAtMs - nowMs).coerceAtLeast(0L) / (TEMP_LIKE_DAYS * DAY_MS))
+                        .coerceIn(0.0, 1.0).toFloat()
+                    affinity[like.trackId] = (affinity[like.trackId] ?: 0f) + 2.2f * (0.60f + 0.40f * remaining)
+                }
             } else {
                 val expiredDays = ((nowMs - like.expiresAtMs).coerceAtLeast(0L)) / DAY_MS
                 if (expiredDays <= 45.0) {
@@ -541,10 +562,12 @@ object SmartPlaylistEngine {
             artistAffinity[key] = ((artistAffinity[key] ?: 0f) / (artistWeights[key] ?: 1f)).coerceIn(-3f, 3f)
         }
 
+        // Every tag of a song gets its affinity, so "Balanced + Rap" counts for both Rap and Balanced.
+        val tagsByTrackId = tracks.associate { t -> t.id to tagsOf(t, featureOf(t), tagOverrides) }
         val genreScores = HashMap<String, Float>()
         for (t in tracks) {
             val a = (affinity[t.id] ?: 0f).coerceAtLeast(0f)
-            if (a > 0f) genreScores.merge(t.genreKey, a, Float::plus)
+            if (a > 0f) tagsByTrackId[t.id].orEmpty().forEach { tag -> genreScores.merge(tag, a, Float::plus) }
         }
         val maxGenre = genreScores.values.maxOrNull() ?: 1f
         val favoriteGenres = genreScores.mapValues { (_, v) -> (v / maxGenre).coerceIn(0f, 1f) }
@@ -556,6 +579,7 @@ object SmartPlaylistEngine {
             negativeCentroid = negativeCentroid,
             likedCentroid = likedCentroid,
             favoriteGenres = favoriteGenres,
+            tagsByTrackId = tagsByTrackId,
             recent24h = recent24h,
             recent72h = recent72h,
             lastEventKind = lastEventKind,
@@ -570,7 +594,8 @@ object SmartPlaylistEngine {
             baseEnergy = baseEnergy,
             moodLabel = Moods.summaryFor(baseValence, baseEnergy),
             moodContext = moodContext,
-            strongDislikedIds = strongDislikedIds
+            strongDislikedIds = strongDislikedIds,
+            lovedIds = lovedIds
         )
     }
 
@@ -583,7 +608,7 @@ object SmartPlaylistEngine {
         targetValence: Float,
         seed: Long,
         seedVec: FloatArray? = null,
-        seedGenre: String? = null
+        seedTags: Set<String>? = null
     ): Float {
         val tasteSim = cosine(f.vector(), profile.centroid)
         val negativeSim = profile.negativeCentroid?.let { cosine(f.vector(), it) } ?: 0f
@@ -595,8 +620,14 @@ object SmartPlaylistEngine {
         val artistPenalty = tanh((profile.artistSkipPenalty[track.artistKey] ?: 0f) / 1.5f)
         val moodFit = (1f - abs(f.energy - targetEnergy) * 1.15f - abs(f.valence - targetValence) * 0.55f)
             .coerceIn(0f, 1f)
-        val genreFit = profile.favoriteGenres[track.genreKey] ?: 0f
-        val likeBonus = if (track.id in profile.activeLikeIds) 0.22f else 0f
+        // A song can have several tags; the best matching tag drives the fit.
+        val topicTags = profile.tagsByTrackId[track.id].orEmpty().filter { it != "Other" }
+        val genreFit = topicTags.maxOfOrNull { profile.favoriteGenres[it] ?: 0f } ?: 0f
+        val likeBonus = when {
+            track.id in profile.lovedIds -> 0.30f
+            track.id in profile.activeLikeIds -> 0.22f
+            else -> 0f
+        }
 
         val recent24 = profile.recent24h[track.id] ?: 0
         val recent72 = profile.recent72h[track.id] ?: 0
@@ -641,11 +672,19 @@ object SmartPlaylistEngine {
         if (seedVec != null) {
             val seedSim = cosine(f.vector(), seedVec)
             score = score * 0.68f + 0.32f * seedSim
-            if (seedGenre != null && track.genreKey == seedGenre) score += 0.06f
+            if (seedTags != null && topicTags.any { it in seedTags }) score += 0.06f
         }
         score += deterministicJitter(track.id, seed) * 0.10f
         return score
     }
+
+    /** Genre tags plus custom tags of a song, without its mood label. */
+    private fun topicTagsOf(track: Track, tagOverrides: Map<Long, List<String>>): List<String> =
+        (track.genreKeys + (tagOverrides[track.id] ?: emptyList())).distinct()
+
+    /** Every tag of a song: genre tags, custom tags and the mood label (for example Rap, Pop, Balanced). */
+    private fun tagsOf(track: Track, f: AudioFeatures, tagOverrides: Map<Long, List<String>>): List<String> =
+        (topicTagsOf(track, tagOverrides) + f.mood.label).distinct()
 
     private fun reasonFor(
         track: Track,
@@ -655,10 +694,17 @@ object SmartPlaylistEngine {
         targetEnergy: Float,
         featureOf: (Track) -> AudioFeatures
     ): String {
+        if (track.id in profile.lovedIds) return "In your favorites"
         if (track.id in profile.activeLikeIds) return "You liked this for the week"
         val affinity = profile.affinity[track.id] ?: 0f
         val completes = profile.completeCount[track.id] ?: 0
         if (completes > 0 && affinity > 0.5f) return "You usually let this one finish"
+        val favTopicTag = profile.tagsByTrackId[track.id].orEmpty()
+            .filter { it != "Other" && it != f.mood.label }
+            .maxByOrNull { profile.favoriteGenres[it] ?: 0f }
+        if (favTopicTag != null && (profile.favoriteGenres[favTopicTag] ?: 0f) >= 0.55f &&
+            (profile.eventCount > 0 || profile.activeLikeIds.isNotEmpty())
+        ) return "Because you listen to $favTopicTag"
         if ((profile.playCount[track.id] ?: 0) == 0 &&
             (profile.artistAffinity[track.artistKey] ?: 0f) <= 0.1f
         ) return "A fresh pick from an artist you haven't played"

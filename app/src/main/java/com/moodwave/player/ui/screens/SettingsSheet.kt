@@ -63,12 +63,16 @@ fun SettingsSheet(viewModel: PlayerViewModel, onDismiss: () -> Unit) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val currentTrack by viewModel.currentTrack.collectAsStateWithLifecycle()
     val moodOverrides by viewModel.moodOverrides.collectAsStateWithLifecycle()
+    val trackTags by viewModel.trackTags.collectAsStateWithLifecycle()
     val lyrics by viewModel.lyrics.collectAsStateWithLifecycle()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val current = currentTrack
     val currentMoodOverride = current?.let { moodOverrides[it.id] }
     var lyricText by remember(current?.id, lyrics) {
         mutableStateOf(current?.let { lyrics[it.id] }.orEmpty())
+    }
+    var tagText by remember(current?.id, trackTags) {
+        mutableStateOf(current?.let { trackTags[it.id]?.joinToString(", ") }.orEmpty())
     }
 
     ModalBottomSheet(
@@ -312,6 +316,46 @@ fun SettingsSheet(viewModel: PlayerViewModel, onDismiss: () -> Unit) {
                     color = TextSecondary,
                     fontSize = 12.sp,
                     modifier = Modifier.padding(top = 4.dp)
+                )
+                Spacer(Modifier.height(14.dp))
+                Text("Tags", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = viewModel.tagsOf(current).joinToString(" · "),
+                    color = SpotifyGreen,
+                    fontSize = 13.sp
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = tagText,
+                    onValueChange = { tagText = it },
+                    placeholder = { Text("Add tags, for example Rap, Pop", color = TextSecondary) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = SpotifyGreen,
+                        unfocusedBorderColor = Color(0xFF3E3E3E),
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        cursorColor = SpotifyGreen
+                    )
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+                    TextButton(onClick = { viewModel.setTrackTags(current.id, tagText) }) {
+                        Text("Save tags", color = SpotifyGreen)
+                    }
+                    TextButton(onClick = {
+                        tagText = ""
+                        viewModel.setTrackTags(current.id, "")
+                    }) {
+                        Text("Clear", color = TextSecondary)
+                    }
+                }
+                Text(
+                    text = "A song can have several tags, for example Balanced + Rap. The smart mix uses all of them.",
+                    color = TextSecondary,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 2.dp)
                 )
                 Spacer(Modifier.height(14.dp))
                 Text("Lyrics", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)

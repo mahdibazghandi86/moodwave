@@ -14,7 +14,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,7 +40,7 @@ import com.moodwave.player.ui.theme.TextSecondary
 @Composable
 fun LibraryScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
     val tracks by viewModel.tracks.collectAsStateWithLifecycle()
-    val likedIds by viewModel.likedIds.collectAsStateWithLifecycle()
+    val lovedIds by viewModel.lovedIds.collectAsStateWithLifecycle()
     val filter by viewModel.libraryFilter.collectAsStateWithLifecycle()
     val currentTrack by viewModel.currentTrack.collectAsStateWithLifecycle()
     // Newest songs first.
@@ -51,10 +51,10 @@ fun LibraryScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
                 .thenBy { it.title.lowercase() }
         )
     }
-    val shown: List<Track> = remember(newestFirst, likedIds, filter) {
+    val shown: List<Track> = remember(newestFirst, lovedIds, filter) {
         when (filter) {
             LibraryFilter.ALL -> newestFirst
-            LibraryFilter.LIKED -> newestFirst.filter { it.id in likedIds }
+            LibraryFilter.LIKED -> newestFirst.filter { it.id in lovedIds }
         }
     }
 
@@ -88,7 +88,7 @@ fun LibraryScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
                 onClick = { viewModel.libraryFilter.value = LibraryFilter.ALL }
             )
             WaveChip(
-                text = "Liked (${likedIds.size})",
+                text = "Liked (${lovedIds.size})",
                 selected = filter == LibraryFilter.LIKED,
                 onClick = { viewModel.libraryFilter.value = LibraryFilter.LIKED }
             )
@@ -100,7 +100,7 @@ fun LibraryScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
             Text(
                 text = when {
                     tracks.isEmpty() -> "No songs here yet. Allow music access on the Home tab."
-                    filter == LibraryFilter.LIKED -> "No temporary likes yet. A like lasts 7 days."
+                    filter == LibraryFilter.LIKED -> "No liked songs yet. Tap the heart in the player to add one."
                     else -> "No songs here yet."
                 },
                 color = TextSecondary,
@@ -109,7 +109,7 @@ fun LibraryScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
         } else {
             LazyColumn(Modifier.weight(1f)) {
                 items(shown, key = { it.id }) { track ->
-                    val liked = track.id in likedIds
+                    val liked = track.id in lovedIds
                     TrackRow(
                         track = track,
                         subtitle = "${track.artist} · ${track.album} · ${formatTime(track.durationMs)}",
@@ -117,8 +117,8 @@ fun LibraryScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
                         trailing = if (liked) {
                             {
                                 Icon(
-                                    imageVector = Icons.Default.ThumbUp,
-                                    contentDescription = "Liked",
+                                    imageVector = Icons.Default.Favorite,
+                                    contentDescription = "In favorites",
                                     tint = SpotifyGreen,
                                     modifier = Modifier.size(18.dp)
                                 )

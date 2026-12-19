@@ -247,6 +247,56 @@ class SmartPlaylistEngineTest {
     }
 
     @Test
+    fun aSongCanHaveSeveralGenreTags() {
+        val multi = track(1, "Artist 1", genre = "Rap; Pop, pop")
+        assertEquals(listOf("Rap", "Pop"), multi.genreKeys)
+        assertEquals("Rap", multi.genreKey)
+        assertEquals(listOf("Rap", "Pop"), Track.normalizeTags("rap / POP | "))
+        assertEquals(listOf("Other"), Track.normalizeTags("<unknown>").ifEmpty { listOf("Other") })
+    }
+
+    @Test
+    fun smartMixUsesCustomTagsAndCapsSharedTags() {
+        // Same sound and artist rotation, so only the tags tell the songs apart.
+        val rapOnly = (1..10).map { i -> track(i.toLong(), "Artist $i", album = "Album $i", genre = "Other") }
+        val otherGenres = listOf("Pop", "Rock", "Jazz", "House", "Latin")
+        val popTracks = (11..35).map { i ->
+            track(i.toLong(), "Artist $i", album = "Album $i", genre = otherGenres[i % otherGenres.size])
+        }
+        val tracks = rapOnly + popTracks
+        // Mixed moods, so the strict pass (and its tag cap) applies.
+        val features = tracks.associate { t ->
+            t.id to features(0.2f + (t.id % 5) * 0.15f, 0.2f + ((t.id * 3) % 5) * 0.15f)
+        }
+        val customTags = rapOnly.associate { it.id to listOf("Rap") }
+        val liked = rapOnly.first()
+        val likes = listOf(TemporaryLike(liked.id, now - 1_000L, now + 5 * 86_400_000L))
+
+        val mix = SmartPlaylistEngine.generate(
+            tracks = tracks,
+            features = features,
+            events = emptyList(),
+            likes = likes,
+            nowMs = now,
+            dateIso = "2026-12-18",
+            size = 25,
+            seed = 5L,
+            tagOverrides = customTags
+        )
+
+        val ids = mix.entries.map { it.trackId }
+        assertTrue(liked.id in ids)
+        // Other songs that share the Rap tag are picked for that tag.
+        assertTrue(mix.entries.any { it.trackId in ids && it.reason.contains("Rap") })
+        val otherRap = rapOnly.drop(1).firstOrNull { it.id in ids }
+        assertTrue("another Rap-tagged song should be in the mix", otherRap != null)
+        assertEquals("Because you listen to Rap", mix.entries.first { it.trackId == otherRap!!.id }.reason)
+        // The Rap tag cap is respected even though each song also has the Other tag.
+        val rapCount = rapOnly.count { it.id in ids }
+        assertTrue("Rap tag cap: $rapCount", rapCount <= 5)
+    }
+
+    @Test
     fun mixNeverFillsWithOneArtistEvenInASmallLibrary() {
         val tracks = (1..8).map { i -> track(i.toLong(), "Only Artist", album = "Only Album") }
         val features = tracks.associate { it.id to features(0.5f, 0.5f) }

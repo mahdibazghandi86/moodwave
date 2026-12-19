@@ -48,10 +48,13 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     val disabledFolders: StateFlow<Set<String>> = repo.disabledFolders
     val lyrics: StateFlow<Map<Long, String>> = repo.lyrics
     val moodOverrides: StateFlow<Map<Long, String>> = repo.moodOverrides
+    val trackTags: StateFlow<Map<Long, List<String>>> = repo.trackTags
     val queue: StateFlow<List<Track>> = playback.queue
     val features = MutableStateFlow<Map<Long, AudioFeatures>>(repo.featuresSnapshot())
     val mix = MutableStateFlow<DailyMix?>(repo.loadMix()?.takeIf { it.dateIso == today() })
     val likedIds = MutableStateFlow<Set<Long>>(emptySet())
+    /** Songs in the favorites list (permanent heart). */
+    val lovedIds = MutableStateFlow<Set<Long>>(emptySet())
     val likedDetails = MutableStateFlow<Map<Long, TemporaryLike>>(emptyMap())
     /** True while the active queue is the smart Daily Mix. */
     val smartQueueState = MutableStateFlow(false)
@@ -198,7 +201,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             dateIso = date,
             seed = date.hashCode().toLong() * 31L,
             dislikes = repo.dislikesSnapshot(),
-            seedTrack = anchor
+            seedTrack = anchor,
+            tagOverrides = repo.trackTags.value
         )
         repo.saveMix(generated)
         mix.value = generated
@@ -223,7 +227,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             likes = repo.likesSnapshot(),
             nowMs = System.currentTimeMillis(),
             excludeIds = repo.dislikesInMood(currentMoodForDislikes()),
-            dislikes = repo.dislikesSnapshot()
+            dislikes = repo.dislikesSnapshot(),
+            tagOverrides = repo.trackTags.value
         )
         val newEntries = extended.entries.drop(current.entries.size)
         if (newEntries.isEmpty()) return emptyList()
@@ -288,7 +293,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             tracks = tracks.value,
             features = effectiveFeatures(),
             limit = 8,
-            dislikes = repo.dislikesSnapshot()
+            dislikes = repo.dislikesSnapshot(),
+            tagOverrides = repo.trackTags.value
         )
         val list = listOf(seed) + similar.mapNotNull { byId[it.trackId] }
         val index = list.indexOfFirst { it.id == similarId }.coerceAtLeast(0)
@@ -303,7 +309,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             tracks = tracks.value,
             features = effectiveFeatures(),
             limit = 5,
-            dislikes = repo.dislikesSnapshot()
+            dislikes = repo.dislikesSnapshot(),
+            tagOverrides = repo.trackTags.value
         )
             .mapNotNull { s -> byId[s.trackId]?.let { it to s.reason } }
     }
@@ -347,9 +354,30 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         regenerateMix(updateLiveQueue = true)
     }
 
+    /** Permanent favorite (heart). Also gives a strong positive signal to the smart mix. */
+    fun toggleLove(trackId: Long) {
+        repo.toggleLove(trackId, System.currentTimeMillis())
+        refreshLikes()
+        regenerateMix(updateLiveQueue = true)
+    }
+
     fun setMoodOverride(trackId: Long, mood: Mood?) {
         repo.setMoodOverride(trackId, mood?.name)
         features.value = repo.featuresSnapshot()
+        regenerateMix(updateLiveQueue = true)
+    }
+
+    /** Replaces the custom tags of a song; tags are separated by commas or semicolons. */
+    fun setTrackTags(trackId: Long, rawTags: String) {
+        repo.setTrackTags(trackId, Track.normalizeTags(rawTags))
+        if (currentTrack.value?.id == trackId) features.value = repo.featuresSnapshot()
+        regenerateMix(updateLiveQueue = true)
+    }
+
+    /** All tags of a song: genre tags, the mood label and custom tags (for example Balanced, Rap). */
+    fun tagsOf(track: Track): List<String> {
+        val custom = trackTags.value[track.id].orEmpty()
+        return (track.genreKeys + moodOf(track).label + custom).distinct()
     }
 
     fun setLyric(trackId: Long, text: String) {
@@ -363,9 +391,10 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         return features.value[track.id]?.mood ?: HeuristicFeatures.fromTrack(track).mood
     }
 
+    /** Temporary 7-day like. This is a smart-mix signal only, not a library action. */
     fun toggleLike(trackId: Long) {
-        // Likes are temporary in the smart mix and stay in a normal playlist.
-        repo.toggleLike(trackId, System.currentTimeMillis(), temporary = isSmartQueue())
+        if (!isSmartQueue()) return
+        repo.toggleLike(trackId, System.currentTimeMillis(), temporary = true)
         refreshLikes()
         regenerateMix(updateLiveQueue = true)
     }
@@ -381,6 +410,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         val now = System.currentTimeMillis()
         val active = repo.likesSnapshot().filter { it.isActive(now) }
         likedIds.value = active.map { it.trackId }.toSet()
+        lovedIds.value = active.filter { it.isLoved }.map { it.trackId }.toSet()
         likedDetails.value = active.associateBy { it.trackId }
     }
 
@@ -417,7 +447,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                 t.title.lowercase().contains(text) ||
                 t.artist.lowercase().contains(text) ||
                 t.album.lowercase().contains(text) ||
-                t.genre.lowercase().contains(text)
+                t.genre.lowercase().contains(text) ||
+                tagsOf(t).any { tag -> tag.lowercase().contains(text) }
             matchesMood && matchesText
         }.take(perMoodLimit)
     }

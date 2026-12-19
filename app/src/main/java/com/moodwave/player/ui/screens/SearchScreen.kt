@@ -142,7 +142,7 @@ fun SearchScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
                 items(results, key = { it.id }) { track ->
                     TrackRow(
                         track = track,
-                        subtitle = "${track.artist} · ${track.genre}",
+                        subtitle = "${track.artist} · ${viewModel.tagsOf(track).joinToString(" · ")}",
                         isCurrent = currentTrack?.id == track.id
                     ) {
                         viewModel.playFromList(results, track.id)

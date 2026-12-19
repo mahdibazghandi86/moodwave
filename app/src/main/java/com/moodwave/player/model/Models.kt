@@ -39,15 +39,20 @@ data class Track(
     val key: String get() = id.toString()
     val artistKey: String get() = artist.trim().lowercase().ifBlank { "unknown artist" }
     val albumKey: String get() = artistKey + "|" + album.trim().lowercase().ifBlank { "unknown album" }
-    val genreKey: String get() = normalizeGenre(genre)
+    /** All genre tags of this song, for example "Rap; Pop" gives Rap and Pop. */
+    val genreKeys: List<String> get() = normalizeTags(genre).ifEmpty { listOf("Other") }
+    val genreKey: String get() = genreKeys.first()
 
     companion object {
-        fun normalizeGenre(raw: String): String {
-            val cleaned = raw.trim().lowercase()
-            if (cleaned.isBlank() || cleaned == "<unknown>" || cleaned == "unknown") return "Other"
-            return cleaned.substringBefore(';').substringBefore(',').trim().ifBlank { "Other" }
-                .replaceFirstChar { it.uppercase() }
-        }
+        /** Splits a raw tag text like "Rap; Pop, Pop" into clean, unique tags. */
+        fun normalizeTags(raw: String): List<String> = raw
+            .split(';', ',', '/', '|')
+            .map { it.trim().lowercase() }
+            .filter { it.isNotBlank() && it != "<unknown>" && it != "unknown" }
+            .map { it.replaceFirstChar { c -> c.uppercase() } }
+            .distinct()
+
+        fun normalizeGenre(raw: String): String = normalizeTags(raw).firstOrNull() ?: "Other"
     }
 }
 
@@ -166,6 +171,8 @@ data class TemporaryLike(
     val createdAtMs: Long,
     val expiresAtMs: Long
 ) {
+    val isLoved: Boolean get() = expiresAtMs == Long.MAX_VALUE
+
     fun isActive(nowMs: Long): Boolean = expiresAtMs > nowMs
 
     fun remainingDays(nowMs: Long): Int {

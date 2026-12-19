@@ -11,6 +11,7 @@ import com.moodwave.player.model.PlayEvent
 import com.moodwave.player.model.PlaybackSettings
 import com.moodwave.player.model.PlaylistEntry
 import com.moodwave.player.model.TemporaryLike
+import com.moodwave.player.model.Track
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
@@ -31,6 +32,7 @@ class AppRepository(context: Context) {
     private val disabledFolderSet = LinkedHashSet<String>()
     private val lyricMap = HashMap<Long, String>()
     private val moodOverrideMap = HashMap<Long, String>()
+    private val tagMap = HashMap<Long, List<String>>()
     private var savedMix: DailyMix? = null
 
     private val _dislikes = MutableStateFlow<Map<Long, MoodDislike>>(emptyMap())
@@ -44,6 +46,10 @@ class AppRepository(context: Context) {
 
     private val _moodOverrides = MutableStateFlow<Map<Long, String>>(emptyMap())
     val moodOverrides: StateFlow<Map<Long, String>> = _moodOverrides
+
+    /** Custom tags of each song (for example Rap, Pop), on top of its genre tags and mood. */
+    private val _trackTags = MutableStateFlow<Map<Long, List<String>>>(emptyMap())
+    val trackTags: StateFlow<Map<Long, List<String>>> = _trackTags
 
     private val _settings = MutableStateFlow(PlaybackSettings())
     val settings: StateFlow<PlaybackSettings> = _settings
@@ -111,6 +117,24 @@ class AppRepository(context: Context) {
         }
         _signalVersion.value = _signalVersion.value + 1
         return result
+    }
+
+    /** Removes the like and returns true when the track is in the favorites list afterwards. */
+    fun toggleLove(trackId: Long, nowMs: Long): Boolean {
+        val loved: Boolean = synchronized(lock) {
+            val existing = likes[trackId]
+            val result = if (existing != null && existing.isLoved && existing.isActive(nowMs)) {
+                likes.remove(trackId)
+                false
+            } else {
+                likes[trackId] = TemporaryLike(trackId, nowMs, Long.MAX_VALUE)
+                true
+            }
+            persistLikes()
+            result
+        }
+        _signalVersion.value = _signalVersion.value + 1
+        return loved
     }
 
     // -------------------------------------------------------------- dislikes
@@ -190,6 +214,18 @@ class AppRepository(context: Context) {
             persistOverrides()
         }
         _moodOverrides.value = synchronized(lock) { HashMap(moodOverrideMap) }
+        _signalVersion.value = _signalVersion.value + 1
+    }
+
+    // ----------------------------------------------------------- song tags
+
+    fun setTrackTags(trackId: Long, tags: List<String>) {
+        val clean = Track.normalizeTags(tags.joinToString(","))
+        synchronized(lock) {
+            if (clean.isEmpty()) tagMap.remove(trackId) else tagMap[trackId] = clean
+            persistTags()
+        }
+        _trackTags.value = synchronized(lock) { HashMap(tagMap) }
         _signalVersion.value = _signalVersion.value + 1
     }
 
@@ -285,8 +321,7 @@ class AppRepository(context: Context) {
                 for (i in 0 until arr.length()) {
                     val a = arr.getJSONArray(i)
                     val like = TemporaryLike(a.getLong(0), a.getLong(1), a.getLong(2))
-                    // Old permanent "Love" entries are dropped; only 7-day likes stay.
-                    if (like.expiresAtMs != Long.MAX_VALUE) likes[like.trackId] = like
+                    likes[like.trackId] = like
                 }
             }
         }
@@ -388,10 +423,25 @@ class AppRepository(context: Context) {
                 }
             }
         }
+        runCatching {
+            prefs.getString(KEY_TAGS, null)?.let { raw ->
+                val o = JSONObject(raw)
+                val keys = o.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val id = key.toLongOrNull() ?: continue
+                    val arr = o.optJSONArray(key) ?: continue
+                    val list = ArrayList<String>()
+                    for (i in 0 until arr.length()) arr.optString(i).takeIf { it.isNotBlank() }?.let { list.add(it) }
+                    if (list.isNotEmpty()) tagMap[id] = list
+                }
+            }
+        }
         _dislikes.value = HashMap(dislikeMap)
         _disabledFolders.value = disabledFolderSet.toSet()
         _lyrics.value = HashMap(lyricMap)
         _moodOverrides.value = HashMap(moodOverrideMap)
+        _trackTags.value = HashMap(tagMap)
     }
 
     private fun persistEvents() {
@@ -457,6 +507,16 @@ class AppRepository(context: Context) {
         val o = JSONObject()
         for ((id, mood) in moodOverrideMap) o.put(id.toString(), mood)
         prefs.edit().putString(KEY_OVERRIDES, o.toString()).apply()
+    }
+
+    private fun persistTags() {
+        val o = JSONObject()
+        for ((id, tags) in tagMap) {
+            val arr = JSONArray()
+            for (tag in tags) arr.put(tag)
+            o.put(id.toString(), arr)
+        }
+        prefs.edit().putString(KEY_TAGS, o.toString()).apply()
     }
 
     private fun mixToJson(mix: DailyMix): JSONObject {
@@ -541,6 +601,7 @@ class AppRepository(context: Context) {
         private const val KEY_SETS = "sets_v1"
         private const val KEY_LYRICS = "lyrics_v1"
         private const val KEY_OVERRIDES = "mood_overrides_v1"
+        private const val KEY_TAGS = "track_tags_v1"
         private const val KEY_DISLIKES = "mood_dislikes_v1"
     }
 }
