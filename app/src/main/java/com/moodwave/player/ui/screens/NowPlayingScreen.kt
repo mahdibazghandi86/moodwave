@@ -23,8 +23,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -75,7 +73,6 @@ fun NowPlayingScreen(viewModel: PlayerViewModel, onClose: () -> Unit) {
     val position by viewModel.positionMs.collectAsStateWithLifecycle()
     val duration by viewModel.durationMs.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
-    val lovedIds by viewModel.lovedIds.collectAsStateWithLifecycle()
     val dislikes by viewModel.dislikes.collectAsStateWithLifecycle()
     val mix by viewModel.mix.collectAsStateWithLifecycle()
     val smartQueue by viewModel.smartQueueState.collectAsStateWithLifecycle()
@@ -93,7 +90,6 @@ fun NowPlayingScreen(viewModel: PlayerViewModel, onClose: () -> Unit) {
     val gradient = moodGradient(mood)
     val similar = remember(current.id, tracks, features, moodOverrides, dislikes) { viewModel.similarFor(current) }
     val fraction = scrubFraction ?: if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
-    val loved = current.id in lovedIds
     // A dislike counts only in the mood it was made in.
     val dislikeContextGroup = remember(smartQueue, mix, mood) {
         val context = if (smartQueue) {
@@ -174,11 +170,9 @@ fun NowPlayingScreen(viewModel: PlayerViewModel, onClose: () -> Unit) {
                             }
                             scrubFraction = null
                         },
-                        loved = loved,
                         disliked = disliked,
                         speedInfo = speedInfo,
                         hasLyric = lyric != null,
-                        onLove = { viewModel.toggleLove(current.id) },
                         onDislike = { viewModel.toggleDislike(current.id) },
                         onLyrics = { showLyrics = true },
                         onSettings = { showSettings = true }
@@ -237,11 +231,9 @@ private fun PlayerPage(
     scrubFraction: Float?,
     onScrub: (Float?) -> Unit,
     onScrubDone: () -> Unit,
-    loved: Boolean,
     disliked: Boolean,
     speedInfo: String,
     hasLyric: Boolean,
-    onLove: () -> Unit,
     onDislike: () -> Unit,
     onLyrics: () -> Unit,
     onSettings: () -> Unit
@@ -278,23 +270,6 @@ private fun PlayerPage(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                IconButton(onClick = onLove) {
-                    Icon(
-                        imageVector = if (loved) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                        contentDescription = if (loved) "Remove from Love" else "Love",
-                        tint = if (loved) SpotifyGreen else Color.White,
-                        modifier = Modifier.size(26.dp)
-                    )
-                }
-                if (loved) {
-                    Text(
-                        text = "Loved",
-                        color = Color.White.copy(alpha = 0.7f),
-                        fontSize = 10.sp
-                    )
-                }
             }
             IconButton(onClick = onDislike) {
                 Icon(

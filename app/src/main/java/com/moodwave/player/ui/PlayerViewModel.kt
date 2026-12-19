@@ -28,7 +28,6 @@ import java.time.LocalDate
 
 enum class LibraryFilter(val label: String) {
     ALL("All"),
-    LOVED("Love"),
     LIKED("Liked")
 }
 
@@ -53,8 +52,6 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     val features = MutableStateFlow<Map<Long, AudioFeatures>>(repo.featuresSnapshot())
     val mix = MutableStateFlow<DailyMix?>(repo.loadMix()?.takeIf { it.dateIso == today() })
     val likedIds = MutableStateFlow<Set<Long>>(emptySet())
-    /** Songs the user loved for good. */
-    val lovedIds = MutableStateFlow<Set<Long>>(emptySet())
     val likedDetails = MutableStateFlow<Map<Long, TemporaryLike>>(emptyMap())
     /** True while the active queue is the smart Daily Mix. */
     val smartQueueState = MutableStateFlow(false)
@@ -177,7 +174,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * Rebuilds the smart mix from scratch with the current signals.
      * The seed is stable per day, so the same signals give the same mix and a new
-     * signal (dislike, love, skip) only reshapes it the right way.
+     * signal (dislike, like, skip) only reshapes it the right way.
      * With [updateLiveQueue] the songs after the current one are replaced right away,
      * while the current song keeps playing.
      */
@@ -350,13 +347,6 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         regenerateMix(updateLiveQueue = true)
     }
 
-    fun toggleLove(trackId: Long) {
-        repo.toggleLove(trackId, System.currentTimeMillis())
-        refreshLikes()
-        // A new love is a strong signal, so refresh the smart mix live too.
-        regenerateMix(updateLiveQueue = true)
-    }
-
     fun setMoodOverride(trackId: Long, mood: Mood?) {
         repo.setMoodOverride(trackId, mood?.name)
         features.value = repo.featuresSnapshot()
@@ -391,7 +381,6 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         val now = System.currentTimeMillis()
         val active = repo.likesSnapshot().filter { it.isActive(now) }
         likedIds.value = active.map { it.trackId }.toSet()
-        lovedIds.value = active.filter { it.isLoved }.map { it.trackId }.toSet()
         likedDetails.value = active.associateBy { it.trackId }
     }
 

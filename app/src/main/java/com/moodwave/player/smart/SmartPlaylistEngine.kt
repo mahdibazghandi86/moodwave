@@ -74,8 +74,7 @@ object SmartPlaylistEngine {
         val moodLabel: String,
         /** Moods the mix is built for; dislikes are strong only in this mood group. */
         val moodContext: Mood,
-        val strongDislikedIds: Set<Long>,
-        val lovedIds: Set<Long>
+        val strongDislikedIds: Set<Long>
     )
 
     fun generate(
@@ -455,18 +454,12 @@ object SmartPlaylistEngine {
         }
 
         val activeLikeIds = HashSet<Long>()
-        val lovedIds = HashSet<Long>()
         for (like in likes) {
             if (like.isActive(nowMs)) {
                 activeLikeIds.add(like.trackId)
-                if (like.isLoved) {
-                    lovedIds.add(like.trackId)
-                    affinity[like.trackId] = (affinity[like.trackId] ?: 0f) + 2.6f
-                } else {
-                    val remaining = ((like.expiresAtMs - nowMs).coerceAtLeast(0L) / (TEMP_LIKE_DAYS * DAY_MS))
-                        .coerceIn(0.0, 1.0).toFloat()
-                    affinity[like.trackId] = (affinity[like.trackId] ?: 0f) + 2.2f * (0.60f + 0.40f * remaining)
-                }
+                val remaining = ((like.expiresAtMs - nowMs).coerceAtLeast(0L) / (TEMP_LIKE_DAYS * DAY_MS))
+                    .coerceIn(0.0, 1.0).toFloat()
+                affinity[like.trackId] = (affinity[like.trackId] ?: 0f) + 2.2f * (0.60f + 0.40f * remaining)
             } else {
                 val expiredDays = ((nowMs - like.expiresAtMs).coerceAtLeast(0L)) / DAY_MS
                 if (expiredDays <= 45.0) {
@@ -577,8 +570,7 @@ object SmartPlaylistEngine {
             baseEnergy = baseEnergy,
             moodLabel = Moods.summaryFor(baseValence, baseEnergy),
             moodContext = moodContext,
-            strongDislikedIds = strongDislikedIds,
-            lovedIds = lovedIds
+            strongDislikedIds = strongDislikedIds
         )
     }
 
@@ -604,11 +596,7 @@ object SmartPlaylistEngine {
         val moodFit = (1f - abs(f.energy - targetEnergy) * 1.15f - abs(f.valence - targetValence) * 0.55f)
             .coerceIn(0f, 1f)
         val genreFit = profile.favoriteGenres[track.genreKey] ?: 0f
-        val likeBonus = when {
-            track.id in profile.lovedIds -> 0.30f
-            track.id in profile.activeLikeIds -> 0.22f
-            else -> 0f
-        }
+        val likeBonus = if (track.id in profile.activeLikeIds) 0.22f else 0f
 
         val recent24 = profile.recent24h[track.id] ?: 0
         val recent72 = profile.recent72h[track.id] ?: 0
@@ -667,7 +655,6 @@ object SmartPlaylistEngine {
         targetEnergy: Float,
         featureOf: (Track) -> AudioFeatures
     ): String {
-        if (track.id in profile.lovedIds) return "You loved this"
         if (track.id in profile.activeLikeIds) return "You liked this for the week"
         val affinity = profile.affinity[track.id] ?: 0f
         val completes = profile.completeCount[track.id] ?: 0

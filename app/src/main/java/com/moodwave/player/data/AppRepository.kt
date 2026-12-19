@@ -113,24 +113,6 @@ class AppRepository(context: Context) {
         return result
     }
 
-    /** Removes the like and returns true when the track is loved for good afterwards. */
-    fun toggleLove(trackId: Long, nowMs: Long): Boolean {
-        val loved: Boolean = synchronized(lock) {
-            val existing = likes[trackId]
-            val result = if (existing != null && existing.isLoved && existing.isActive(nowMs)) {
-                likes.remove(trackId)
-                false
-            } else {
-                likes[trackId] = TemporaryLike(trackId, nowMs, Long.MAX_VALUE)
-                true
-            }
-            persistLikes()
-            result
-        }
-        _signalVersion.value = _signalVersion.value + 1
-        return loved
-    }
-
     // -------------------------------------------------------------- dislikes
 
     fun dislikesSnapshot(): List<MoodDislike> = synchronized(lock) { dislikeMap.values.toList() }
@@ -303,7 +285,8 @@ class AppRepository(context: Context) {
                 for (i in 0 until arr.length()) {
                     val a = arr.getJSONArray(i)
                     val like = TemporaryLike(a.getLong(0), a.getLong(1), a.getLong(2))
-                    likes[like.trackId] = like
+                    // Old permanent "Love" entries are dropped; only 7-day likes stay.
+                    if (like.expiresAtMs != Long.MAX_VALUE) likes[like.trackId] = like
                 }
             }
         }

@@ -37,7 +37,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.moodwave.player.ui.LibraryFilter
 import com.moodwave.player.ui.PlayerViewModel
 import com.moodwave.player.ui.components.MiniPlayer
 import com.moodwave.player.ui.screens.FoldersScreen
@@ -77,9 +76,15 @@ private fun MoodwaveRoot(viewModel: PlayerViewModel = viewModel()) {
     val audioLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         viewModel.onPermissionResult(granted)
     }
+    val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     LaunchedEffect(Unit) {
         if (!hasPermission) audioLauncher.launch(audioPermission)
+        // Android 13+ needs this permission to show the playback notification.
+        // Without it music still plays; only the notification is hidden.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 
     BackHandler(enabled = showPlayer) { showPlayer = false }
@@ -130,10 +135,6 @@ private fun MoodwaveRoot(viewModel: PlayerViewModel = viewModel()) {
                     0 -> HomeScreen(
                         viewModel = viewModel,
                         onOpenPlayer = { showPlayer = true },
-                        onOpenLoved = {
-                            viewModel.libraryFilter.value = LibraryFilter.LOVED
-                            tab = 2
-                        },
                         onRequestPermission = { audioLauncher.launch(audioPermission) }
                     )
                     1 -> SearchScreen(viewModel, onOpenPlayer = { showPlayer = true })

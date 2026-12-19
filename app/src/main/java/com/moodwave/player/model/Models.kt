@@ -166,8 +166,6 @@ data class TemporaryLike(
     val createdAtMs: Long,
     val expiresAtMs: Long
 ) {
-    val isLoved: Boolean get() = expiresAtMs == Long.MAX_VALUE
-
     fun isActive(nowMs: Long): Boolean = expiresAtMs > nowMs
 
     fun remainingDays(nowMs: Long): Int {

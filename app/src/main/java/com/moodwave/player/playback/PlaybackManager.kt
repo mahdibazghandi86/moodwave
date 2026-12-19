@@ -1,6 +1,10 @@
 package com.moodwave.player.playback
 
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -9,6 +13,9 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
 import com.moodwave.player.data.AppRepository
 import com.moodwave.player.model.EventKind
 import com.moodwave.player.model.PlayEvent
@@ -65,6 +72,8 @@ class PlaybackManager(context: Context, private val repo: AppRepository) {
     private var lastDuration = 0L
     private var endedHandled = false
     private var onQueueEnded: (() -> List<Track>)? = null
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var mediaController: MediaController? = null
 
     init {
         runCatching { effects.attach(player.audioSessionId) }
@@ -98,6 +107,45 @@ class PlaybackManager(context: Context, private val repo: AppRepository) {
         onQueueEnded = listener
     }
 
+    /**
+     * Starts the playback service and connects a MediaController to it.
+     *
+     * The controller connection is what makes Media3 post the notification and
+     * enter the foreground safely. Starting the service as a foreground service
+     * without a connected controller makes Android kill the app after a few
+     * seconds, because nothing ever calls startForeground(). That was the cause
+     * of the crash in the earlier notification build.
+     *
+     * Every step is wrapped so a failure only means "no notification": music
+     * keeps playing and the app never crashes because of it.
+     */
+    private fun ensurePlaybackService() {
+        runCatching {
+            val existing = mediaController
+            if (existing != null && existing.isConnected) return
+            if (existing != null) {
+                runCatching { existing.release() }
+                mediaController = null
+            }
+            if (controllerFuture?.isDone == false) return
+            controllerFuture = null
+            appContext.startService(Intent(appContext, PlaybackService::class.java))
+            val token = SessionToken(appContext, ComponentName(appContext, PlaybackService::class.java))
+            val future = MediaController.Builder(appContext, token).buildAsync()
+            controllerFuture = future
+            future.addListener(
+                {
+                    try {
+                        mediaController = future.get()
+                    } catch (_: Throwable) {
+                        controllerFuture = null
+                    }
+                },
+                ContextCompat.getMainExecutor(appContext)
+            )
+        }
+    }
+
     fun playTracks(tracks: List<Track>, startIndex: Int = 0) {
         if (tracks.isEmpty()) return
         syncPosition()
@@ -109,6 +157,7 @@ class PlaybackManager(context: Context, private val repo: AppRepository) {
         endedHandled = false
         player.setMediaItems(tracks.map { toMediaItem(it) }, safeIndex, 0L)
         player.prepare()
+        ensurePlaybackService()
         player.play()
         startActive(tracks[safeIndex])
     }
@@ -122,6 +171,7 @@ class PlaybackManager(context: Context, private val repo: AppRepository) {
         if (player.playbackState == Player.STATE_ENDED) {
             player.seekTo(0, 0L)
         }
+        ensurePlaybackService()
         player.play()
     }
 
@@ -310,6 +360,10 @@ class PlaybackManager(context: Context, private val repo: AppRepository) {
                     .setTitle(track.title)
                     .setArtist(track.artist)
                     .setAlbumTitle(track.album)
+                    .apply {
+                        val art = track.albumArtUri
+                        if (art.isNotBlank()) setArtworkUri(Uri.parse(art))
+                    }
                     .setExtras(extras)
                     .build()
             )

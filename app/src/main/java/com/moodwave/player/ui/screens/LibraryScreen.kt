@@ -14,8 +14,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -42,7 +41,6 @@ import com.moodwave.player.ui.theme.TextSecondary
 fun LibraryScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
     val tracks by viewModel.tracks.collectAsStateWithLifecycle()
     val likedIds by viewModel.likedIds.collectAsStateWithLifecycle()
-    val lovedIds by viewModel.lovedIds.collectAsStateWithLifecycle()
     val filter by viewModel.libraryFilter.collectAsStateWithLifecycle()
     val currentTrack by viewModel.currentTrack.collectAsStateWithLifecycle()
     // Newest songs first.
@@ -53,10 +51,9 @@ fun LibraryScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
                 .thenBy { it.title.lowercase() }
         )
     }
-    val shown: List<Track> = remember(newestFirst, likedIds, lovedIds, filter) {
+    val shown: List<Track> = remember(newestFirst, likedIds, filter) {
         when (filter) {
             LibraryFilter.ALL -> newestFirst
-            LibraryFilter.LOVED -> newestFirst.filter { it.id in lovedIds }
             LibraryFilter.LIKED -> newestFirst.filter { it.id in likedIds }
         }
     }
@@ -91,11 +88,6 @@ fun LibraryScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
                 onClick = { viewModel.libraryFilter.value = LibraryFilter.ALL }
             )
             WaveChip(
-                text = "Love (${lovedIds.size})",
-                selected = filter == LibraryFilter.LOVED,
-                onClick = { viewModel.libraryFilter.value = LibraryFilter.LOVED }
-            )
-            WaveChip(
                 text = "Liked (${likedIds.size})",
                 selected = filter == LibraryFilter.LIKED,
                 onClick = { viewModel.libraryFilter.value = LibraryFilter.LIKED }
@@ -108,8 +100,7 @@ fun LibraryScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
             Text(
                 text = when {
                     tracks.isEmpty() -> "No songs here yet. Allow music access on the Home tab."
-                    filter == LibraryFilter.LOVED -> "No loved songs yet. Tap the heart on a song to love it."
-                    filter == LibraryFilter.LIKED -> "No temporary likes yet. Tap the thumb-up on a song to like it for 7 days."
+                    filter == LibraryFilter.LIKED -> "No temporary likes yet. A like lasts 7 days."
                     else -> "No songs here yet."
                 },
                 color = TextSecondary,
@@ -118,35 +109,21 @@ fun LibraryScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
         } else {
             LazyColumn(Modifier.weight(1f)) {
                 items(shown, key = { it.id }) { track ->
-                    val loved = track.id in lovedIds
                     val liked = track.id in likedIds
                     TrackRow(
                         track = track,
                         subtitle = "${track.artist} · ${track.album} · ${formatTime(track.durationMs)}",
                         isCurrent = currentTrack?.id == track.id,
-                        trailing = when {
-                            loved -> {
-                                {
-                                    Icon(
-                                        imageVector = Icons.Default.Favorite,
-                                        contentDescription = "Loved",
-                                        tint = SpotifyGreen,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
+                        trailing = if (liked) {
+                            {
+                                Icon(
+                                    imageVector = Icons.Default.ThumbUp,
+                                    contentDescription = "Liked",
+                                    tint = SpotifyGreen,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
-                            liked -> {
-                                {
-                                    Icon(
-                                        imageVector = Icons.Outlined.FavoriteBorder,
-                                        contentDescription = "Temporarily liked",
-                                        tint = TextSecondary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                            else -> null
-                        }
+                        } else null
                     ) {
                         viewModel.playFromList(shown, track.id)
                         onOpenPlayer()
