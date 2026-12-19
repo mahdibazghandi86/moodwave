@@ -144,11 +144,30 @@ data class PlayEvent(
     val timestampMs: Long
 )
 
+/**
+ * A dislike that belongs to the mood the listener was in.
+ * It is strong inside that mood and only a mild nudge in other moods, so a song
+ * can still fit when the listener's mood changes later.
+ * [mood] is a Mood name, or "ANY" for old global dislikes.
+ */
+data class MoodDislike(
+    val trackId: Long,
+    val mood: String,
+    val timestampMs: Long
+) {
+    val moodGroup: Int?
+        get() = runCatching { Mood.valueOf(mood).group }.getOrNull()
+
+    fun matches(contextGroup: Int): Boolean = moodGroup == null || moodGroup == contextGroup
+}
+
 data class TemporaryLike(
     val trackId: Long,
     val createdAtMs: Long,
     val expiresAtMs: Long
 ) {
+    val isLoved: Boolean get() = expiresAtMs == Long.MAX_VALUE
+
     fun isActive(nowMs: Long): Boolean = expiresAtMs > nowMs
 
     fun remainingDays(nowMs: Long): Int {
@@ -227,7 +246,11 @@ data class DailyMix(
     val entries: List<PlaylistEntry> = emptyList(),
     val generatedAtMs: Long = 0L,
     val basedOnEvents: Int = 0,
-    val analysisNote: String = ""
+    val analysisNote: String = "",
+    /** The Mood the mix was built for, used to keep dislikes mood-local. */
+    val moodContext: String = "",
+    /** When the mix is shaped around one song, this is that song. */
+    val seedTrackId: Long? = null
 )
 
 data class SimilarTrack(

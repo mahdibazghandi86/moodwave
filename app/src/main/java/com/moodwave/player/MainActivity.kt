@@ -130,8 +130,8 @@ private fun MoodwaveRoot(viewModel: PlayerViewModel = viewModel()) {
                     0 -> HomeScreen(
                         viewModel = viewModel,
                         onOpenPlayer = { showPlayer = true },
-                        onOpenLiked = {
-                            viewModel.libraryFilter.value = LibraryFilter.LIKED
+                        onOpenLoved = {
+                            viewModel.libraryFilter.value = LibraryFilter.LOVED
                             tab = 2
                         },
                         onRequestPermission = { audioLauncher.launch(audioPermission) }

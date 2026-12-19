@@ -58,14 +58,14 @@ import java.time.LocalTime
 fun HomeScreen(
     viewModel: PlayerViewModel,
     onOpenPlayer: () -> Unit,
-    onOpenLiked: () -> Unit,
+    onOpenLoved: () -> Unit,
     onRequestPermission: () -> Unit
 ) {
     val hasPermission by viewModel.hasPermission.collectAsStateWithLifecycle()
     val loading by viewModel.loading.collectAsStateWithLifecycle()
     val tracks by viewModel.tracks.collectAsStateWithLifecycle()
     val mix by viewModel.mix.collectAsStateWithLifecycle()
-    val likedIds by viewModel.likedIds.collectAsStateWithLifecycle()
+    val lovedIds by viewModel.lovedIds.collectAsStateWithLifecycle()
     val currentTrack by viewModel.currentTrack.collectAsStateWithLifecycle()
     val analysis by viewModel.analysis.collectAsStateWithLifecycle()
     val byId = remember(tracks) { tracks.associateBy { it.id } }
@@ -122,12 +122,12 @@ fun HomeScreen(
             item {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     QuickTile(
-                        title = "Liked Songs",
-                        subtitle = if (likedIds.isEmpty()) "Like a song for 7 days" else "${likedIds.size} temporary likes",
+                        title = "Love Songs",
+                        subtitle = if (lovedIds.isEmpty()) "Love a song with the heart" else "${lovedIds.size} loved songs",
                         gradient = listOf(Color(0xFF5B2E91), Color(0xFF2A1745)),
                         icon = Icons.Default.Favorite,
                         modifier = Modifier.weight(1f),
-                        onClick = onOpenLiked
+                        onClick = onOpenLoved
                     )
                     QuickTile(
                         title = "Daily Mix 1",
@@ -136,7 +136,7 @@ fun HomeScreen(
                         icon = Icons.Default.PlayArrow,
                         modifier = Modifier.weight(1f),
                         onClick = {
-                            viewModel.playMixFrom(mixTracks.first().id)
+                            viewModel.playDailyMix()
                             onOpenPlayer()
                         }
                     )
@@ -147,7 +147,7 @@ fun HomeScreen(
                 MixHero(
                     mix = currentMix,
                     onPlay = {
-                        viewModel.playMixFrom(mixTracks.first().id)
+                        viewModel.playDailyMix()
                         onOpenPlayer()
                     },
                     onExtend = { viewModel.extendMix() }
@@ -266,7 +266,7 @@ private fun MixHero(mix: DailyMix, onPlay: () -> Unit, onExtend: () -> Unit) {
         Spacer(Modifier.height(10.dp))
         if (mix.basedOnEvents > 0) {
             Text(
-                text = "Learned from ${mix.basedOnEvents} signals: plays, skips and likes",
+                text = "Learned from ${mix.basedOnEvents} signals: plays, skips, loves and dislikes",
                 color = Color.White.copy(alpha = 0.6f),
                 fontSize = 11.sp
             )

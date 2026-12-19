@@ -2,6 +2,8 @@ package com.moodwave.player
 
 import com.moodwave.player.model.AudioFeatures
 import com.moodwave.player.model.EventKind
+import com.moodwave.player.model.Mood
+import com.moodwave.player.model.MoodDislike
 import com.moodwave.player.model.PlayEvent
 import com.moodwave.player.model.TemporaryLike
 import com.moodwave.player.model.Track
@@ -183,6 +185,65 @@ class SmartPlaylistEngineTest {
         val sadIds = sadTracks.map { it.id }.toSet()
         assertEquals(sadIds, similar.map { it.trackId }.toSet())
         assertTrue(similar.all { it.score > 0.9f })
+    }
+
+    private fun sameSoundLibrary(count: Int): List<Track> =
+        (1..count).map { i -> track(i.toLong(), "Artist $i", genre = "Genre $i") }
+
+    @Test
+    fun dislikeIsStrongOnlyInsideItsOwnMoodGroup() {
+        val tracks = sameSoundLibrary(10)
+        val features = tracks.associate { it.id to features(0.5f, 0.5f) }
+        val disliked = tracks[3]
+        // Neutral sound puts the mix in the BALANCED mood group.
+        val otherMood = SmartPlaylistEngine.generate(
+            tracks = tracks,
+            features = features,
+            events = emptyList(),
+            likes = emptyList(),
+            nowMs = now,
+            dateIso = "2026-12-18",
+            size = 10,
+            seed = 3L,
+            dislikes = listOf(MoodDislike(disliked.id, Mood.SAD.name, now - 1_000L))
+        )
+        assertTrue("a dislike from another mood must not ban the song", otherMood.entries.any { it.trackId == disliked.id })
+
+        val sameMood = SmartPlaylistEngine.generate(
+            tracks = tracks,
+            features = features,
+            events = emptyList(),
+            likes = emptyList(),
+            nowMs = now,
+            dateIso = "2026-12-18",
+            size = 10,
+            seed = 3L,
+            dislikes = listOf(MoodDislike(disliked.id, Mood.BALANCED.name, now - 1_000L))
+        )
+        assertFalse("a dislike in this mood removes the song from the mix", sameMood.entries.any { it.trackId == disliked.id })
+        assertTrue(otherMood.moodContext.isNotBlank())
+    }
+
+    @Test
+    fun seedTrackStartsTheRebuiltMix() {
+        val tracks = sameSoundLibrary(20)
+        val features = tracks.associate { it.id to features(0.5f, 0.5f) }
+        val chosen = tracks[7]
+        val mix = SmartPlaylistEngine.generate(
+            tracks = tracks,
+            features = features,
+            events = emptyList(),
+            likes = emptyList(),
+            nowMs = now,
+            dateIso = "2026-12-18",
+            size = 10,
+            seed = 9L,
+            seedTrack = chosen
+        )
+        assertEquals(chosen.id, mix.entries.first().trackId)
+        assertEquals(chosen.id, mix.seedTrackId)
+        assertEquals(10, mix.entries.size)
+        assertEquals(mix.entries.size, mix.entries.map { it.trackId }.toSet().size)
     }
 
     @Test

@@ -174,6 +174,30 @@ class PlaybackManager(context: Context, private val repo: AppRepository) {
         player.addMediaItems(tracks.map { toMediaItem(it) })
     }
 
+    /**
+     * Swaps only the songs after the current one, so the playing song keeps
+     * going without a pause while the smart mix is rebuilt live.
+     */
+    fun replaceQueueAfterCurrent(newTracks: List<Track>, currentTrackId: Long) {
+        if (newTracks.isEmpty()) return
+        val queue = _queue.value
+        val queueIndex = queue.indexOfFirst { it.id == currentTrackId }
+        if (queueIndex < 0) {
+            playTracks(newTracks, 0)
+            return
+        }
+        val index = player.currentMediaItemIndex
+            .takeIf { it == queueIndex || (it in queue.indices && queue[it].id == currentTrackId) }
+            ?: queueIndex
+        val prefix = queue.subList(0, index + 1).toList()
+        val prefixIds = prefix.map { it.id }.toHashSet()
+        val tail = newTracks.filter { it.id !in prefixIds }
+        val count = player.mediaItemCount
+        if (count > index + 1) player.removeMediaItems(index + 1, count)
+        if (tail.isNotEmpty()) player.addMediaItems(tail.map { toMediaItem(it) })
+        _queue.value = prefix + tail
+    }
+
     private fun applySettings(settings: PlaybackSettings) {
         runCatching {
             player.playbackParameters = PlaybackParameters(

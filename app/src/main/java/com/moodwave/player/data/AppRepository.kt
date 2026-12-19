@@ -4,7 +4,9 @@ import android.content.Context
 import com.moodwave.player.model.AudioFeatures
 import com.moodwave.player.model.DailyMix
 import com.moodwave.player.model.EventKind
+import com.moodwave.player.model.Mood
 import com.moodwave.player.model.MoodChip
+import com.moodwave.player.model.MoodDislike
 import com.moodwave.player.model.PlayEvent
 import com.moodwave.player.model.PlaybackSettings
 import com.moodwave.player.model.PlaylistEntry
@@ -25,14 +27,14 @@ class AppRepository(context: Context) {
     private val events = ArrayList<PlayEvent>()
     private val likes = LinkedHashMap<Long, TemporaryLike>()
     private val features = HashMap<Long, AudioFeatures>()
-    private val dislikeSet = LinkedHashSet<Long>()
+    private val dislikeMap = LinkedHashMap<Long, MoodDislike>()
     private val disabledFolderSet = LinkedHashSet<String>()
     private val lyricMap = HashMap<Long, String>()
     private val moodOverrideMap = HashMap<Long, String>()
     private var savedMix: DailyMix? = null
 
-    private val _dislikes = MutableStateFlow<Set<Long>>(emptySet())
-    val dislikes: StateFlow<Set<Long>> = _dislikes
+    private val _dislikes = MutableStateFlow<Map<Long, MoodDislike>>(emptyMap())
+    val dislikes: StateFlow<Map<Long, MoodDislike>> = _dislikes
 
     private val _disabledFolders = MutableStateFlow<Set<String>>(emptySet())
     val disabledFolders: StateFlow<Set<String>> = _disabledFolders
@@ -111,25 +113,68 @@ class AppRepository(context: Context) {
         return result
     }
 
+    /** Removes the like and returns true when the track is loved for good afterwards. */
+    fun toggleLove(trackId: Long, nowMs: Long): Boolean {
+        val loved: Boolean = synchronized(lock) {
+            val existing = likes[trackId]
+            val result = if (existing != null && existing.isLoved && existing.isActive(nowMs)) {
+                likes.remove(trackId)
+                false
+            } else {
+                likes[trackId] = TemporaryLike(trackId, nowMs, Long.MAX_VALUE)
+                true
+            }
+            persistLikes()
+            result
+        }
+        _signalVersion.value = _signalVersion.value + 1
+        return loved
+    }
+
     // -------------------------------------------------------------- dislikes
 
-    fun toggleDislike(trackId: Long): Boolean {
+    fun dislikesSnapshot(): List<MoodDislike> = synchronized(lock) { dislikeMap.values.toList() }
+
+    fun dislikesInMood(mood: Mood): Set<Long> = synchronized(lock) {
+        dislikeMap.values
+            .filter { it.matches(mood.group) }
+            .map { it.trackId }
+            .toSet()
+    }
+
+    /**
+     * Toggles a dislike in the context of [mood]. The same song can be disliked
+     * in one mood and still be liked in another mood later.
+     * Returns true when the song is now disliked in this mood.
+     */
+    fun toggleDislike(trackId: Long, mood: String, nowMs: Long = System.currentTimeMillis()): Boolean {
         val disliked: Boolean = synchronized(lock) {
-            if (dislikeSet.contains(trackId)) dislikeSet.remove(trackId) else dislikeSet.add(trackId)
-            persistSets()
-            dislikeSet.contains(trackId)
+            val existing = dislikeMap[trackId]
+            val result = if (existing != null && existing.mood == mood) {
+                dislikeMap.remove(trackId)
+                false
+            } else {
+                dislikeMap[trackId] = MoodDislike(trackId, mood, nowMs)
+                true
+            }
+            persistDislikes()
+            result
         }
-        _dislikes.value = synchronized(lock) { dislikeSet.toSet() }
+        _dislikes.value = synchronized(lock) { HashMap(dislikeMap) }
         _signalVersion.value = _signalVersion.value + 1
         return disliked
     }
 
-    fun setDislike(trackId: Long, value: Boolean) {
+    fun setDislike(trackId: Long, mood: String, value: Boolean, nowMs: Long = System.currentTimeMillis()) {
         synchronized(lock) {
-            if (value) dislikeSet.add(trackId) else dislikeSet.remove(trackId)
-            persistSets()
+            if (value) {
+                dislikeMap[trackId] = MoodDislike(trackId, mood, nowMs)
+            } else {
+                dislikeMap.remove(trackId)
+            }
+            persistDislikes()
         }
-        _dislikes.value = synchronized(lock) { dislikeSet.toSet() }
+        _dislikes.value = synchronized(lock) { HashMap(dislikeMap) }
         _signalVersion.value = _signalVersion.value + 1
     }
 
@@ -309,11 +354,29 @@ class AppRepository(context: Context) {
                 savedMix = mixFromJson(JSONObject(raw))
             }
         }
+        var loadedMoodDislikes = false
+        runCatching {
+            prefs.getString(KEY_DISLIKES, null)?.let { raw ->
+                val arr = JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val a = arr.getJSONArray(i)
+                    val d = MoodDislike(a.getLong(0), a.optString(1, "ANY"), a.optLong(2, 0L))
+                    dislikeMap[d.trackId] = d
+                    loadedMoodDislikes = true
+                }
+            }
+        }
         runCatching {
             prefs.getString(KEY_SETS, null)?.let { raw ->
                 val o = JSONObject(raw)
-                o.optJSONArray("dislikes")?.let { arr ->
-                    for (i in 0 until arr.length()) dislikeSet.add(arr.getLong(i))
+                // Old dislikes had no mood context; keep them as gentle dislikes for all moods.
+                if (!loadedMoodDislikes) {
+                    o.optJSONArray("dislikes")?.let { arr ->
+                        for (i in 0 until arr.length()) {
+                            val id = arr.getLong(i)
+                            dislikeMap[id] = MoodDislike(id, "ANY", System.currentTimeMillis())
+                        }
+                    }
                 }
                 o.optJSONArray("folders")?.let { arr ->
                     for (i in 0 until arr.length()) disabledFolderSet.add(arr.getString(i))
@@ -342,7 +405,7 @@ class AppRepository(context: Context) {
                 }
             }
         }
-        _dislikes.value = dislikeSet.toSet()
+        _dislikes.value = HashMap(dislikeMap)
         _disabledFolders.value = disabledFolderSet.toSet()
         _lyrics.value = HashMap(lyricMap)
         _moodOverrides.value = HashMap(moodOverrideMap)
@@ -386,13 +449,19 @@ class AppRepository(context: Context) {
     }
 
     private fun persistSets() {
-        val disArr = JSONArray()
-        for (id in dislikeSet) disArr.put(id)
         val foldArr = JSONArray()
         for (folder in disabledFolderSet) foldArr.put(folder)
         prefs.edit()
-            .putString(KEY_SETS, JSONObject().put("dislikes", disArr).put("folders", foldArr).toString())
+            .putString(KEY_SETS, JSONObject().put("folders", foldArr).toString())
             .apply()
+    }
+
+    private fun persistDislikes() {
+        val arr = JSONArray()
+        for (d in dislikeMap.values) {
+            arr.put(JSONArray().put(d.trackId).put(d.mood).put(d.timestampMs))
+        }
+        prefs.edit().putString(KEY_DISLIKES, arr.toString()).apply()
     }
 
     private fun persistLyrics() {
@@ -434,6 +503,8 @@ class AppRepository(context: Context) {
             .put("gen", mix.generatedAtMs)
             .put("events", mix.basedOnEvents)
             .put("note", mix.analysisNote)
+            .put("mc", mix.moodContext)
+            .put("seed", mix.seedTrackId ?: -1L)
     }
 
     private fun mixFromJson(o: JSONObject): DailyMix {
@@ -469,7 +540,9 @@ class AppRepository(context: Context) {
             entries = entries,
             generatedAtMs = o.optLong("gen"),
             basedOnEvents = o.optInt("events"),
-            analysisNote = o.optString("note")
+            analysisNote = o.optString("note"),
+            moodContext = o.optString("mc", ""),
+            seedTrackId = o.optLong("seed", -1L).takeIf { it > 0L }
         )
     }
 
@@ -485,5 +558,6 @@ class AppRepository(context: Context) {
         private const val KEY_SETS = "sets_v1"
         private const val KEY_LYRICS = "lyrics_v1"
         private const val KEY_OVERRIDES = "mood_overrides_v1"
+        private const val KEY_DISLIKES = "mood_dislikes_v1"
     }
 }

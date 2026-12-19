@@ -10,6 +10,7 @@ import com.moodwave.player.data.MusicLibrary
 import com.moodwave.player.model.AudioFeatures
 import com.moodwave.player.model.DailyMix
 import com.moodwave.player.model.Mood
+import com.moodwave.player.model.MoodDislike
 import com.moodwave.player.model.PlaybackSettings
 import com.moodwave.player.model.TemporaryLike
 import com.moodwave.player.model.Track
@@ -27,6 +28,7 @@ import java.time.LocalDate
 
 enum class LibraryFilter(val label: String) {
     ALL("All"),
+    LOVED("Love"),
     LIKED("Liked")
 }
 
@@ -43,7 +45,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private var rawTracks: List<Track> = emptyList()
     /** Folder name -> song count, for the Folders tab. */
     val folders = MutableStateFlow<Map<String, Int>>(emptyMap())
-    val dislikes: StateFlow<Set<Long>> = repo.dislikes
+    val dislikes: StateFlow<Map<Long, MoodDislike>> = repo.dislikes
     val disabledFolders: StateFlow<Set<String>> = repo.disabledFolders
     val lyrics: StateFlow<Map<Long, String>> = repo.lyrics
     val moodOverrides: StateFlow<Map<Long, String>> = repo.moodOverrides
@@ -51,7 +53,11 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     val features = MutableStateFlow<Map<Long, AudioFeatures>>(repo.featuresSnapshot())
     val mix = MutableStateFlow<DailyMix?>(repo.loadMix()?.takeIf { it.dateIso == today() })
     val likedIds = MutableStateFlow<Set<Long>>(emptySet())
+    /** Songs the user loved for good. */
+    val lovedIds = MutableStateFlow<Set<Long>>(emptySet())
     val likedDetails = MutableStateFlow<Map<Long, TemporaryLike>>(emptyMap())
+    /** True while the active queue is the smart Daily Mix. */
+    val smartQueueState = MutableStateFlow(false)
     val libraryFilter = MutableStateFlow(LibraryFilter.ALL)
     val settings: StateFlow<PlaybackSettings> = repo.settings
     val analysis: StateFlow<AnalysisStatus> = analyzer.status
@@ -162,13 +168,30 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun playFolder(folder: String) {
         val list = tracks.value.filter { it.folder == folder }
-        if (list.isNotEmpty()) playback.playTracks(list, 0)
+        if (list.isNotEmpty()) {
+            smartQueueState.value = false
+            playback.playTracks(list, 0)
+        }
     }
 
-    private fun regenerateMix() {
+    /**
+     * Rebuilds the smart mix from scratch with the current signals.
+     * The seed is stable per day, so the same signals give the same mix and a new
+     * signal (dislike, love, skip) only reshapes it the right way.
+     * With [updateLiveQueue] the songs after the current one are replaced right away,
+     * while the current song keeps playing.
+     */
+    private fun regenerateMix(
+        updateLiveQueue: Boolean = false,
+        keepSeed: Boolean = true,
+        seedTrack: Track? = null
+    ) {
         val all = tracks.value
         if (all.isEmpty()) return
         val date = today()
+        val anchor = seedTrack ?: if (keepSeed) {
+            mix.value?.seedTrackId?.let { id -> all.firstOrNull { it.id == id } }
+        } else null
         val generated = SmartPlaylistEngine.generate(
             tracks = all,
             features = effectiveFeatures(),
@@ -176,12 +199,18 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             likes = repo.likesSnapshot(),
             nowMs = System.currentTimeMillis(),
             dateIso = date,
-            seed = date.hashCode().toLong() * 31L + repo.signalVersion.value,
-            excludeIds = repo.dislikes.value,
-            dislikes = repo.dislikes.value
+            seed = date.hashCode().toLong() * 31L,
+            dislikes = repo.dislikesSnapshot(),
+            seedTrack = anchor
         )
         repo.saveMix(generated)
         mix.value = generated
+        if (updateLiveQueue && smartQueueState.value) {
+            val current = playback.currentTrack.value ?: return
+            val byId = all.associateBy { it.id }
+            val newQueue = generated.entries.mapNotNull { byId[it.trackId] }
+            if (newQueue.isNotEmpty()) playback.replaceQueueAfterCurrent(newQueue, current.id)
+        }
     }
 
     /** Adds more songs to the mix. Returns the added songs if the mix changed. */
@@ -196,8 +225,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             events = repo.eventsSnapshot(),
             likes = repo.likesSnapshot(),
             nowMs = System.currentTimeMillis(),
-            excludeIds = repo.dislikes.value,
-            dislikes = repo.dislikes.value
+            excludeIds = repo.dislikesInMood(currentMoodForDislikes()),
+            dislikes = repo.dislikesSnapshot()
         )
         val newEntries = extended.entries.drop(current.entries.size)
         if (newEntries.isEmpty()) return emptyList()
@@ -219,40 +248,71 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     fun playMixFrom(trackId: Long) {
         val list = mixTracks()
         val index = list.indexOfFirst { it.id == trackId }.coerceAtLeast(0)
-        if (list.isNotEmpty()) playback.playTracks(list, index)
+        if (list.isNotEmpty()) {
+            smartQueueState.value = true
+            playback.playTracks(list, index)
+        }
+    }
+
+    /** Starts a fresh unseeded Daily Mix (no song anchor) from the top. */
+    fun playDailyMix() {
+        regenerateMix(keepSeed = false)
+        val list = mixTracks()
+        if (list.isNotEmpty()) {
+            smartQueueState.value = true
+            playback.playTracks(list, 0)
+        }
     }
 
     fun playFromList(list: List<Track>, trackId: Long) {
         val index = list.indexOfFirst { it.id == trackId }.coerceAtLeast(0)
-        if (list.isNotEmpty()) playback.playTracks(list, index)
+        if (list.isNotEmpty()) {
+            smartQueueState.value = false
+            playback.playTracks(list, index)
+        }
     }
 
+    /**
+     * Plays a song from the "More like this" page.
+     * In the smart mix the playlist is rebuilt around the picked song; in a normal
+     * queue it plays songs that sound like the current one.
+     */
     fun playSimilar(seedId: Long, similarId: Long) {
         val byId = tracks.value.associateBy { it.id }
         val seed = byId[seedId] ?: return
+        val chosen = byId[similarId] ?: return
+        if (smartQueueState.value) {
+            regenerateMix(updateLiveQueue = false, keepSeed = false, seedTrack = chosen)
+            playMixFrom(chosen.id)
+            return
+        }
         val similar = SmartPlaylistEngine.similarTracks(
-            seed, tracks.value, effectiveFeatures(), limit = 8, dislikes = repo.dislikes.value
+            seedTrack = seed,
+            tracks = tracks.value,
+            features = effectiveFeatures(),
+            limit = 8,
+            dislikes = repo.dislikesSnapshot()
         )
         val list = listOf(seed) + similar.mapNotNull { byId[it.trackId] }
         val index = list.indexOfFirst { it.id == similarId }.coerceAtLeast(0)
+        smartQueueState.value = false
         playback.playTracks(list, index)
     }
 
     fun similarFor(track: Track): List<Pair<Track, String>> {
         val byId = tracks.value.associateBy { it.id }
         return SmartPlaylistEngine.similarTracks(
-            track, tracks.value, effectiveFeatures(), limit = 5, dislikes = repo.dislikes.value
+            seedTrack = track,
+            tracks = tracks.value,
+            features = effectiveFeatures(),
+            limit = 5,
+            dislikes = repo.dislikesSnapshot()
         )
             .mapNotNull { s -> byId[s.trackId]?.let { it to s.reason } }
     }
 
     /** True when the current queue is the smart Daily Mix. */
-    fun isSmartQueue(): Boolean {
-        val q = playback.queue.value
-        if (q.isEmpty()) return false
-        val mixIds = mix.value?.entries?.map { it.trackId }?.toSet() ?: return false
-        return q.count { it.id in mixIds } >= (q.size * 0.8).toInt()
-    }
+    fun isSmartQueue(): Boolean = smartQueueState.value
 
     /** Label for the queue: smart mix, a folder, or the whole library. */
     fun queueLabel(): String {
@@ -269,8 +329,32 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         if (index in q.indices) playback.playTracks(q, index)
     }
 
+    /** The mood a dislike belongs to: the smart mix mood, or the playing song's mood. */
+    fun dislikeContextMood(): Mood {
+        if (smartQueueState.value) {
+            mix.value?.moodContext
+                ?.let { name -> runCatching { Mood.valueOf(name) }.getOrNull() }
+                ?.let { return it }
+        }
+        return playback.currentTrack.value?.let { moodOf(it) } ?: Mood.BALANCED
+    }
+
+    fun isDislikedInContext(trackId: Long): Boolean {
+        val dislike = dislikes.value[trackId] ?: return false
+        return dislike.matches(dislikeContextMood().group)
+    }
+
     fun toggleDislike(trackId: Long) {
-        repo.toggleDislike(trackId)
+        repo.toggleDislike(trackId, dislikeContextMood().name, System.currentTimeMillis())
+        // Live smart playlist: rebuild the whole mix right away and swap the coming songs.
+        regenerateMix(updateLiveQueue = true)
+    }
+
+    fun toggleLove(trackId: Long) {
+        repo.toggleLove(trackId, System.currentTimeMillis())
+        refreshLikes()
+        // A new love is a strong signal, so refresh the smart mix live too.
+        regenerateMix(updateLiveQueue = true)
     }
 
     fun setMoodOverride(trackId: Long, mood: Mood?) {
@@ -293,12 +377,21 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         // Likes are temporary in the smart mix and stay in a normal playlist.
         repo.toggleLike(trackId, System.currentTimeMillis(), temporary = isSmartQueue())
         refreshLikes()
+        regenerateMix(updateLiveQueue = true)
+    }
+
+    private fun currentMoodForDislikes(): Mood {
+        mix.value?.moodContext
+            ?.let { name -> runCatching { Mood.valueOf(name) }.getOrNull() }
+            ?.let { return it }
+        return dislikeContextMood()
     }
 
     private fun refreshLikes() {
         val now = System.currentTimeMillis()
         val active = repo.likesSnapshot().filter { it.isActive(now) }
         likedIds.value = active.map { it.trackId }.toSet()
+        lovedIds.value = active.filter { it.isLoved }.map { it.trackId }.toSet()
         likedDetails.value = active.associateBy { it.trackId }
     }
 
