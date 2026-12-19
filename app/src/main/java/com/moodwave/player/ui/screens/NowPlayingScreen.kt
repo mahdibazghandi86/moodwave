@@ -16,6 +16,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -64,9 +67,9 @@ import com.moodwave.player.ui.theme.SpotifyGreen
 import com.moodwave.player.ui.theme.moodGradient
 
 /**
- * Full-screen player. Page 0 is the song. Swipe left for songs that sound like
- * it; swipe left again for the queue (the smart Daily Mix when it is playing,
- * otherwise the normal playlist).
+ * Full-screen player. Page 0 is the song. Swipe left for the queue (the smart
+ * Daily Mix when it is playing, otherwise the normal playlist); swipe left
+ * again for songs that sound like it.
  */
 @Composable
 fun NowPlayingScreen(viewModel: PlayerViewModel, onClose: () -> Unit) {
@@ -76,7 +79,7 @@ fun NowPlayingScreen(viewModel: PlayerViewModel, onClose: () -> Unit) {
     val duration by viewModel.durationMs.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val lovedIds by viewModel.lovedIds.collectAsStateWithLifecycle()
-    val likedIds by viewModel.likedIds.collectAsStateWithLifecycle()
+    val likedDetails by viewModel.likedDetails.collectAsStateWithLifecycle()
     val dislikes by viewModel.dislikes.collectAsStateWithLifecycle()
     val mix by viewModel.mix.collectAsStateWithLifecycle()
     val smartQueue by viewModel.smartQueueState.collectAsStateWithLifecycle()
@@ -95,7 +98,8 @@ fun NowPlayingScreen(viewModel: PlayerViewModel, onClose: () -> Unit) {
     val similar = remember(current.id, tracks, features, moodOverrides, dislikes) { viewModel.similarFor(current) }
     val fraction = scrubFraction ?: if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
     val loved = current.id in lovedIds
-    val liked = current.id in likedIds
+    // Only a temporary 7-day like counts for the signal button; the heart is separate.
+    val liked = likedDetails[current.id]?.isLoved == false
     // A dislike counts only in the mood it was made in.
     val dislikeContextGroup = remember(smartQueue, mix, mood) {
         val context = if (smartQueue) {
@@ -157,7 +161,11 @@ fun NowPlayingScreen(viewModel: PlayerViewModel, onClose: () -> Unit) {
                 }
             }
 
-            HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize(),
+                beyondViewportPageCount = 1
+            ) { page ->
                 when (page) {
                     0 -> PlayerPage(
                         viewModel = viewModel,
@@ -183,23 +191,22 @@ fun NowPlayingScreen(viewModel: PlayerViewModel, onClose: () -> Unit) {
                         speedInfo = speedInfo,
                         hasLyric = lyric != null,
                         onLove = { viewModel.toggleLove(current.id) },
-                        onLike = { viewModel.toggleLike(current.id) },
-                        onDislike = { viewModel.toggleDislike(current.id) },
+                        onSignal = { viewModel.toggleSignal(current.id) },
                         onLyrics = { showLyrics = true },
                         onSettings = { showSettings = true }
                     )
-                    1 -> SimilarPage(
-                        viewModel = viewModel,
-                        current = current,
-                        similar = similar,
-                        isSmart = isSmart
-                    )
-                    else -> QueuePage(
+                    1 -> QueuePage(
                         viewModel = viewModel,
                         currentId = current.id,
                         queueLabel = queueLabel,
                         isSmart = isSmart,
                         queue = queue
+                    )
+                    else -> SimilarPage(
+                        viewModel = viewModel,
+                        current = current,
+                        similar = similar,
+                        isSmart = isSmart
                     )
                 }
             }
@@ -249,8 +256,7 @@ private fun PlayerPage(
     speedInfo: String,
     hasLyric: Boolean,
     onLove: () -> Unit,
-    onLike: () -> Unit,
-    onDislike: () -> Unit,
+    onSignal: () -> Unit,
     onLyrics: () -> Unit,
     onSettings: () -> Unit
 ) {
@@ -295,21 +301,22 @@ private fun PlayerPage(
                     modifier = Modifier.size(26.dp)
                 )
             }
-            // The temporary like and dislike are smart-mix signals; they are hidden in library playback.
+            // One signal button for the smart mix: none -> like -> dislike -> none.
+            // It is hidden in library playback. The heart above is separate.
             if (isSmart) {
-                IconButton(onClick = onLike) {
+                IconButton(onClick = onSignal) {
                     Icon(
-                        imageVector = Icons.Default.ThumbUp,
-                        contentDescription = if (liked) "Remove like" else "Like for 7 days",
-                        tint = if (liked) SpotifyGreen else Color.White,
-                        modifier = Modifier.size(23.dp)
-                    )
-                }
-                IconButton(onClick = onDislike) {
-                    Icon(
-                        imageVector = Icons.Default.ThumbDown,
-                        contentDescription = if (disliked) "Remove dislike" else "Dislike",
-                        tint = if (disliked) SpotifyGreen else Color.White,
+                        imageVector = if (disliked) Icons.Default.ThumbDown else Icons.Default.ThumbUp,
+                        contentDescription = when {
+                            disliked -> "Disliked. Tap to remove"
+                            liked -> "Liked for 7 days. Tap for dislike"
+                            else -> "Like for 7 days. Tap again for dislike"
+                        },
+                        tint = when {
+                            disliked -> Color(0xFFF87171)
+                            liked -> SpotifyGreen
+                            else -> Color.White
+                        },
                         modifier = Modifier.size(23.dp)
                     )
                 }
@@ -407,7 +414,7 @@ private fun PlayerPage(
         }
         Spacer(Modifier.height(10.dp))
         Text(
-            text = "Swipe left for similar songs · swipe again for the queue",
+            text = "Swipe left for the queue · swipe again for similar songs",
             color = Color.White.copy(alpha = 0.5f),
             fontSize = 11.sp,
             modifier = Modifier.align(Alignment.CenterHorizontally)
@@ -425,24 +432,28 @@ private fun QueuePage(
     queue: List<com.moodwave.player.model.Track>
 ) {
     val currentIndex = queue.indexOfFirst { it.id == currentId }
-    Column(
+    // LazyColumn composes only the visible rows, so swiping between pages stays smooth.
+    LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
     ) {
-        Spacer(Modifier.height(8.dp))
-        Text(queueLabel, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        Text(
-            text = if (isSmart) "Your smart playlist for today" else "The playlist you are playing",
-            color = Color.White.copy(alpha = 0.65f),
-            fontSize = 12.sp
-        )
-        Spacer(Modifier.height(10.dp))
-        if (queue.isEmpty()) {
-            Text("No songs in the queue.", color = Color.White.copy(alpha = 0.65f), fontSize = 13.sp)
+        item {
+            Spacer(Modifier.height(8.dp))
+            Text(queueLabel, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text(
+                text = if (isSmart) "Your smart playlist for today" else "The playlist you are playing",
+                color = Color.White.copy(alpha = 0.65f),
+                fontSize = 12.sp
+            )
+            Spacer(Modifier.height(10.dp))
         }
-        queue.forEachIndexed { index, track ->
+        if (queue.isEmpty()) {
+            item {
+                Text("No songs in the queue.", color = Color.White.copy(alpha = 0.65f), fontSize = 13.sp)
+            }
+        }
+        itemsIndexed(queue, key = { _, track -> track.id }) { index, track ->
             TrackRow(
                 track = track,
                 subtitle = buildString {
@@ -454,7 +465,7 @@ private fun QueuePage(
                 viewModel.playQueueAt(index)
             }
         }
-        Spacer(Modifier.height(24.dp))
+        item { Spacer(Modifier.height(24.dp)) }
     }
 }
 
@@ -465,32 +476,35 @@ private fun SimilarPage(
     similar: List<Pair<com.moodwave.player.model.Track, String>>,
     isSmart: Boolean
 ) {
-    Column(
+    LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
     ) {
-        Spacer(Modifier.height(8.dp))
-        Text("More like this", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        Text(
-            text = if (isSmart) {
-                "Tap a song to rebuild your smart mix around it"
-            } else {
-                "Songs with a similar mood and sound"
-            },
-            color = Color.White.copy(alpha = 0.65f),
-            fontSize = 12.sp
-        )
-        Spacer(Modifier.height(10.dp))
-        if (similar.isEmpty()) {
+        item {
+            Spacer(Modifier.height(8.dp))
+            Text("More like this", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Text(
-                "No similar songs found. Add more music to your library.",
+                text = if (isSmart) {
+                    "Tap a song to rebuild your smart mix around it"
+                } else {
+                    "Songs with a similar mood and sound"
+                },
                 color = Color.White.copy(alpha = 0.65f),
-                fontSize = 13.sp
+                fontSize = 12.sp
             )
+            Spacer(Modifier.height(10.dp))
         }
-        similar.forEach { (similarTrack, reason) ->
+        if (similar.isEmpty()) {
+            item {
+                Text(
+                    "No similar songs found. Add more music to your library.",
+                    color = Color.White.copy(alpha = 0.65f),
+                    fontSize = 13.sp
+                )
+            }
+        }
+        items(similar, key = { it.first.id }) { (similarTrack, reason) ->
             TrackRow(
                 track = similarTrack,
                 subtitle = "${similarTrack.artist} · $reason",
@@ -499,6 +513,6 @@ private fun SimilarPage(
                 viewModel.playSimilar(current.id, similarTrack.id)
             }
         }
-        Spacer(Modifier.height(24.dp))
+        item { Spacer(Modifier.height(24.dp)) }
     }
 }

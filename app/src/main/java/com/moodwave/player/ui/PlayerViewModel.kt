@@ -399,6 +399,31 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         regenerateMix(updateLiveQueue = true)
     }
 
+    /**
+     * One signal button for the smart mix: none -> like -> dislike -> none.
+     * A like and a dislike are never active at the same time.
+     */
+    fun toggleSignal(trackId: Long) {
+        if (!isSmartQueue()) return
+        val now = System.currentTimeMillis()
+        val tempLike = likedDetails.value[trackId]?.isLoved == false
+        val dislikedNow = isDislikedInContext(trackId)
+        val existingDislike = dislikes.value[trackId]
+        when {
+            dislikedNow -> repo.toggleDislike(trackId, existingDislike?.mood ?: dislikeContextMood().name, now)
+            tempLike -> {
+                repo.toggleLike(trackId, now, temporary = true)
+                repo.toggleDislike(trackId, dislikeContextMood().name, now)
+            }
+            else -> {
+                if (existingDislike != null) repo.toggleDislike(trackId, existingDislike.mood, now)
+                repo.toggleLike(trackId, now, temporary = true)
+            }
+        }
+        refreshLikes()
+        regenerateMix(updateLiveQueue = true)
+    }
+
     private fun currentMoodForDislikes(): Mood {
         mix.value?.moodContext
             ?.let { name -> runCatching { Mood.valueOf(name) }.getOrNull() }
