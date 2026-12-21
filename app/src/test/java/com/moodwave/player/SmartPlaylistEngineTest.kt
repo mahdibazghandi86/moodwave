@@ -253,6 +253,45 @@ class SmartPlaylistEngineTest {
     }
 
     @Test
+    fun smartMixFromCurrentSongStartsWithThatSong() {
+        // The player button rebuilds the mix with the playing song as seed.
+        val tracks = variedLibrary(40)
+        val features = variedFeatures(tracks)
+        val current = tracks[13]
+        val mix = SmartPlaylistEngine.generate(
+            tracks = tracks,
+            features = features,
+            events = emptyList(),
+            likes = emptyList(),
+            nowMs = now,
+            dateIso = "2026-12-18",
+            size = 15,
+            seed = 31L,
+            seedTrack = current
+        )
+        // The current song is the first song of the new mix.
+        assertEquals(current.id, mix.entries.first().trackId)
+        assertEquals(current.id, mix.seedTrackId)
+        assertTrue(mix.entries.isNotEmpty())
+        assertEquals(mix.entries.size, mix.entries.map { it.trackId }.toSet().size)
+        // Tapping the button again while the smart mix is active rebuilds
+        // around the same song, so the start stays the same.
+        val rebuilt = SmartPlaylistEngine.generate(
+            tracks = tracks,
+            features = features,
+            events = emptyList(),
+            likes = emptyList(),
+            nowMs = now,
+            dateIso = "2026-12-18",
+            size = 15,
+            seed = 31L,
+            seedTrack = current
+        )
+        assertEquals(current.id, rebuilt.entries.first().trackId)
+        assertEquals(mix.entries.map { it.trackId }, rebuilt.entries.map { it.trackId })
+    }
+
+    @Test
     fun aSongCanHaveSeveralGenreTags() {
         val multi = track(1, "Artist 1", genre = "Rap; Pop, pop")
         assertEquals(listOf("Rap", "Pop"), multi.genreKeys)

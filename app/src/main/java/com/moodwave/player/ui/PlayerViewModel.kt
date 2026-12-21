@@ -286,6 +286,21 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Starts a smart mix anchored on the song that is playing right now.
+     * The current song keeps playing without a restart; only the songs after
+     * it are replaced with the new mix, whose first song is the current one.
+     * Works from a normal queue too: the queue turns into the smart mix.
+     * Returns false when nothing is playing.
+     */
+    fun startSmartMixFromCurrent(): Boolean {
+        val current = currentTrack.value ?: return false
+        if (tracks.value.isEmpty()) return false
+        smartQueueState.value = true
+        regenerateMix(updateLiveQueue = true, keepSeed = false, seedTrack = current)
+        return true
+    }
+
     /** Starts a fresh unseeded Daily Mix (no song anchor) from the top. */
     fun playDailyMix() {
         regenerateMix(keepSeed = false)
