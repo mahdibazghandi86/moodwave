@@ -40,6 +40,9 @@ object MusicLibrary {
             MediaStore.Audio.Media.YEAR,
             MediaStore.Audio.Media.DATE_ADDED,
             MediaStore.Audio.Media.DATE_MODIFIED,
+            MediaStore.Audio.Media.SIZE,
+            MediaStore.Audio.Media.DISPLAY_NAME,
+            MediaStore.Audio.Media.DATA,
             MediaStore.Audio.Media.MIME_TYPE
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -98,6 +101,9 @@ object MusicLibrary {
             val addedCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
             val modifiedCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_MODIFIED)
             val mimeCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE)
+            val sizeCol = c.getColumnIndex(MediaStore.Audio.Media.SIZE)
+            val nameCol = c.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
+            val dataCol = c.getColumnIndex(MediaStore.Audio.Media.DATA)
             val genreCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 c.getColumnIndex(MediaStore.Audio.Media.GENRE)
             } else -1
@@ -120,6 +126,13 @@ object MusicLibrary {
                 val dateAdded = c.getLong(addedCol)
                 val dateModified = c.getLong(modifiedCol)
                 val mime = c.getString(mimeCol).orEmpty()
+                val fileSize = if (sizeCol >= 0) c.getLong(sizeCol) else 0L
+                val filePath = (if (dataCol >= 0) c.getString(dataCol).orEmpty() else "").ifBlank {
+                    // Scoped storage: build the path from folder + file name.
+                    val rel = if (folderCol >= 0) c.getString(folderCol).orEmpty() else ""
+                    val name = if (nameCol >= 0) c.getString(nameCol).orEmpty() else ""
+                    (rel.trimEnd('/') + "/" + name).trimStart('/')
+                }
                 val genre = if (genreCol >= 0) c.getString(genreCol).orEmpty() else ""
                 val uri = ContentUris.withAppendedId(collection, id).toString()
                 val artUri = if (albumId > 0) {
@@ -145,7 +158,9 @@ object MusicLibrary {
                         uri = uri,
                         albumArtUri = artUri,
                         mimeType = mime,
-                        folder = folder
+                        folder = folder,
+                        filePath = filePath,
+                        fileSize = fileSize
                     )
                 )
             }

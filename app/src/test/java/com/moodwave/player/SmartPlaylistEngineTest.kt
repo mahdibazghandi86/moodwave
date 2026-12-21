@@ -481,6 +481,39 @@ class SmartPlaylistEngineTest {
     }
 
     @Test
+    fun editedTagsCountLikeManualTagsInTheMix() {
+        // Tags saved through the edit sheet are passed exactly like manual tags.
+        val rapOnly = (1..10).map { i -> track(i.toLong(), "Artist $i", album = "Album $i", genre = "Other") }
+        val otherGenres = listOf("Pop", "Rock", "Jazz", "House", "Latin")
+        val popTracks = (11..35).map { i ->
+            track(i.toLong(), "Artist $i", album = "Album $i", genre = otherGenres[i % otherGenres.size])
+        }
+        val tracks = rapOnly + popTracks
+        val features = tracks.associate { t ->
+            t.id to features(0.2f + (t.id % 5) * 0.15f, 0.2f + ((t.id * 3) % 5) * 0.15f)
+        }
+        val editTags = rapOnly.associate { it.id to listOf("Rap") }
+        val liked = rapOnly.first()
+        val likes = listOf(TemporaryLike(liked.id, now - 1_000L, now + 5 * 86_400_000L))
+        val mix = SmartPlaylistEngine.generate(
+            tracks = tracks,
+            features = features,
+            events = emptyList(),
+            likes = likes,
+            nowMs = now,
+            dateIso = "2026-12-18",
+            size = 25,
+            seed = 5L,
+            tagOverrides = editTags
+        )
+        val ids = mix.entries.map { it.trackId }
+        assertTrue(liked.id in ids)
+        val otherRap = rapOnly.drop(1).firstOrNull { it.id in ids }
+        assertTrue("an edit-tagged Rap song should be in the mix", otherRap != null)
+        assertEquals("Because you listen to Rap", mix.entries.first { it.trackId == otherRap!!.id }.reason)
+    }
+
+    @Test
     fun mixNeverFillsWithOneArtistEvenInASmallLibrary() {
         val tracks = (1..8).map { i -> track(i.toLong(), "Only Artist", album = "Only Album") }
         val features = tracks.associate { it.id to features(0.5f, 0.5f) }

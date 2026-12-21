@@ -248,6 +248,59 @@ class PlaybackManager(context: Context, private val repo: AppRepository) {
         _queue.value = prefix + tail
     }
 
+    /**
+     * Removes songs from the queue and the player. The audio file is untouched.
+     * If the playing song is removed, playback moves to the next song in the
+     * queue (or pauses when there is none).
+     */
+    fun removeTracks(ids: Set<Long>) {
+        if (ids.isEmpty()) return
+        val queue = _queue.value
+        if (queue.none { it.id in ids }) return
+        val currentIndex = player.currentMediaItemIndex
+        val currentId = queue.getOrNull(currentIndex)?.id
+        val currentRemoved = currentId != null && currentId in ids
+        // Remove from the back so earlier indices stay valid.
+        for (i in queue.indices.reversed()) {
+            if (queue[i].id in ids && i < player.mediaItemCount) {
+                runCatching { player.removeMediaItem(i) }
+            }
+        }
+        _queue.value = _queue.value.filterNot { it.id in ids }
+        if (currentRemoved) {
+            syncPosition()
+            finishActive()
+            if (player.mediaItemCount > 0) {
+                val nextIndex = currentIndex.coerceAtMost(player.mediaItemCount - 1)
+                player.seekTo(nextIndex, 0L)
+                player.play()
+            } else {
+                player.pause()
+                _currentTrack.value = null
+            }
+        }
+    }
+
+    /**
+     * Refreshes the shown title, artist and cover of a queued song in place.
+     * The playing song keeps its position; only its metadata changes.
+     */
+    fun updateTrack(track: Track) {
+        val index = _queue.value.indexOfFirst { it.id == track.id }
+        if (index < 0 || index >= player.mediaItemCount) return
+        val isCurrent = index == player.currentMediaItemIndex
+        val position = if (isCurrent) player.currentPosition.coerceAtLeast(0L) else 0L
+        val wasPlaying = player.isPlaying
+        player.replaceMediaItem(index, toMediaItem(track))
+        if (isCurrent && position > 0L) player.seekTo(position)
+        _queue.value = _queue.value.toMutableList().also { it[index] = track }
+        if (isCurrent) {
+            activeTrack = track
+            _currentTrack.value = track
+            if (wasPlaying && !player.isPlaying) player.play()
+        }
+    }
+
     private fun applySettings(settings: PlaybackSettings) {
         runCatching {
             player.playbackParameters = PlaybackParameters(

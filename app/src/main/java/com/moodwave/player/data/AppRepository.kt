@@ -8,10 +8,12 @@ import com.moodwave.player.model.Mood
 import com.moodwave.player.model.MoodChip
 import com.moodwave.player.model.MoodDislike
 import com.moodwave.player.model.PlayEvent
+import com.moodwave.player.model.DeletedSong
 import com.moodwave.player.model.PlaybackSettings
 import com.moodwave.player.model.PlaylistEntry
 import com.moodwave.player.model.TemporaryLike
 import com.moodwave.player.model.Track
+import com.moodwave.player.model.TrackEdit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
@@ -33,6 +35,10 @@ class AppRepository(context: Context) {
     private val lyricMap = HashMap<Long, String>()
     private val moodOverrideMap = HashMap<Long, String>()
     private val tagMap = HashMap<Long, List<String>>()
+    /** Display overrides: edited title, artist, cover and tags per song. */
+    private val editMap = HashMap<Long, TrackEdit>()
+    /** Songs removed from the app library. Files stay on the phone. */
+    private val deletedMap = HashMap<Long, DeletedSong>()
     private var savedMix: DailyMix? = null
 
     private val _dislikes = MutableStateFlow<Map<Long, MoodDislike>>(emptyMap())
@@ -50,6 +56,14 @@ class AppRepository(context: Context) {
     /** Custom tags of each song (for example Rap, Pop), on top of its genre tags and mood. */
     private val _trackTags = MutableStateFlow<Map<Long, List<String>>>(emptyMap())
     val trackTags: StateFlow<Map<Long, List<String>>> = _trackTags
+
+    /** Display overrides (title, artist, cover, tags) per song. */
+    private val _trackEdits = MutableStateFlow<Map<Long, TrackEdit>>(emptyMap())
+    val trackEdits: StateFlow<Map<Long, TrackEdit>> = _trackEdits
+
+    /** Songs the user removed from the app library. */
+    private val _deletedSongs = MutableStateFlow<Map<Long, DeletedSong>>(emptyMap())
+    val deletedSongs: StateFlow<Map<Long, DeletedSong>> = _deletedSongs
 
     private val _settings = MutableStateFlow(PlaybackSettings())
     val settings: StateFlow<PlaybackSettings> = _settings
@@ -231,9 +245,71 @@ class AppRepository(context: Context) {
         val clean = Track.normalizeTags(tags.joinToString(","))
         synchronized(lock) {
             if (clean.isEmpty()) tagMap.remove(trackId) else tagMap[trackId] = clean
+            // Keep the edit table in sync so tags live in one place.
+            editMap[trackId]?.let { editMap[trackId] = it.copy(tags = clean) }
             persistTags()
+            persistEdits()
         }
         _trackTags.value = synchronized(lock) { HashMap(tagMap) }
+        _trackEdits.value = synchronized(lock) { HashMap(editMap) }
+        _signalVersion.value = _signalVersion.value + 1
+    }
+
+    // ------------------------------------------------------- song edits
+
+    fun trackEditOf(trackId: Long): TrackEdit? = synchronized(lock) { editMap[trackId] }
+
+    fun trackEditsSnapshot(): Map<Long, TrackEdit> = synchronized(lock) { HashMap(editMap) }
+
+    /**
+     * Saves the display override for one song. Tags are normalized like manual
+     * tags everywhere else, so the smart mix uses them the same way.
+     */
+    fun setTrackEdit(trackId: Long, title: String, artist: String, coverPath: String, tags: List<String>) {
+        val cleanTags = Track.normalizeTags(tags.joinToString(","))
+        synchronized(lock) {
+            editMap[trackId] = TrackEdit(
+                trackId = trackId,
+                title = title.trim(),
+                artist = artist.trim(),
+                coverPath = coverPath.trim(),
+                tags = cleanTags
+            )
+            if (cleanTags.isEmpty()) tagMap.remove(trackId) else tagMap[trackId] = cleanTags
+            persistEdits()
+            persistTags()
+        }
+        _trackEdits.value = synchronized(lock) { HashMap(editMap) }
+        _trackTags.value = synchronized(lock) { HashMap(tagMap) }
+        _signalVersion.value = _signalVersion.value + 1
+    }
+
+    // ----------------------------------------------------- deleted songs
+
+    fun deletedSnapshot(): List<DeletedSong> = synchronized(lock) { deletedMap.values.toList() }
+
+    fun isDeleted(track: Track): Boolean = synchronized(lock) {
+        deletedMap.values.any { it.matches(track) }
+    }
+
+    /**
+     * Removes songs from the app library only. The audio file is never touched.
+     * The deleted list survives restarts, so the next scan will not add them back.
+     */
+    fun deleteTracks(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        synchronized(lock) {
+            for (track in tracks) {
+                deletedMap[track.id] = DeletedSong(
+                    trackId = track.id,
+                    path = track.filePath,
+                    size = track.fileSize,
+                    modifiedSec = track.dateModifiedSec
+                )
+            }
+            persistDeleted()
+        }
+        _deletedSongs.value = synchronized(lock) { HashMap(deletedMap) }
         _signalVersion.value = _signalVersion.value + 1
     }
 
@@ -446,11 +522,46 @@ class AppRepository(context: Context) {
                 }
             }
         }
+        runCatching {
+            prefs.getString(KEY_EDITS, null)?.let { raw ->
+                val o = JSONObject(raw)
+                val keys = o.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val id = key.toLongOrNull() ?: continue
+                    val e = o.getJSONObject(key)
+                    val tagsArr = e.optJSONArray("g")
+                    val tags = ArrayList<String>()
+                    if (tagsArr != null) for (i in 0 until tagsArr.length()) {
+                        tagsArr.optString(i).takeIf { it.isNotBlank() }?.let { tags.add(it) }
+                    }
+                    editMap[id] = TrackEdit(
+                        trackId = id,
+                        title = e.optString("t"),
+                        artist = e.optString("a"),
+                        coverPath = e.optString("c"),
+                        tags = tags
+                    )
+                }
+            }
+        }
+        runCatching {
+            prefs.getString(KEY_DELETED, null)?.let { raw ->
+                val arr = JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val a = arr.getJSONArray(i)
+                    val d = DeletedSong(a.getLong(0), a.optString(1), a.optLong(2), a.optLong(3))
+                    deletedMap[d.trackId] = d
+                }
+            }
+        }
         _dislikes.value = HashMap(dislikeMap)
         _disabledFolders.value = disabledFolderSet.toSet()
         _lyrics.value = HashMap(lyricMap)
         _moodOverrides.value = HashMap(moodOverrideMap)
         _trackTags.value = HashMap(tagMap)
+        _trackEdits.value = HashMap(editMap)
+        _deletedSongs.value = HashMap(deletedMap)
     }
 
     private fun persistEvents() {
@@ -517,6 +628,31 @@ class AppRepository(context: Context) {
         val o = JSONObject()
         for ((id, mood) in moodOverrideMap) o.put(id.toString(), mood)
         prefs.edit().putString(KEY_OVERRIDES, o.toString()).apply()
+    }
+
+    private fun persistEdits() {
+        val o = JSONObject()
+        for ((id, e) in editMap) {
+            val tags = JSONArray()
+            for (tag in e.tags) tags.put(tag)
+            o.put(
+                id.toString(),
+                JSONObject()
+                    .put("t", e.title)
+                    .put("a", e.artist)
+                    .put("c", e.coverPath)
+                    .put("g", tags)
+            )
+        }
+        prefs.edit().putString(KEY_EDITS, o.toString()).apply()
+    }
+
+    private fun persistDeleted() {
+        val arr = JSONArray()
+        for (d in deletedMap.values) {
+            arr.put(JSONArray().put(d.trackId).put(d.path).put(d.size).put(d.modifiedSec))
+        }
+        prefs.edit().putString(KEY_DELETED, arr.toString()).apply()
     }
 
     private fun persistTags() {
@@ -613,5 +749,7 @@ class AppRepository(context: Context) {
         private const val KEY_OVERRIDES = "mood_overrides_v1"
         private const val KEY_TAGS = "track_tags_v1"
         private const val KEY_DISLIKES = "mood_dislikes_v1"
+        private const val KEY_EDITS = "track_edits_v1"
+        private const val KEY_DELETED = "deleted_tracks_v1"
     }
 }

@@ -34,7 +34,10 @@ data class Track(
     val uri: String,
     val albumArtUri: String,
     val mimeType: String,
-    val folder: String = ""
+    val folder: String = "",
+    /** Real file path when the scanner knows it. Used to keep deleted songs deleted. */
+    val filePath: String = "",
+    val fileSize: Long = 0L
 ) {
     val key: String get() = id.toString()
     val artistKey: String get() = artist.trim().lowercase().ifBlank { "unknown artist" }
@@ -55,6 +58,53 @@ data class Track(
         fun normalizeGenre(raw: String): String = normalizeTags(raw).firstOrNull() ?: "Other"
     }
 }
+
+/**
+ * Local display override for one song: edited title, artist, cover and tags.
+ * The audio file itself is never changed; every screen shows these values.
+ */
+data class TrackEdit(
+    val trackId: Long,
+    val title: String,
+    val artist: String,
+    /** Absolute path of the cover copy inside the app folder. Blank means none. */
+    val coverPath: String = "",
+    val tags: List<String> = emptyList()
+)
+
+/**
+ * Applies a display override to a song. Title and artist come from the edit;
+ * the cover comes from [artUri] when the saved cover file still exists,
+ * otherwise the original cover is kept.
+ */
+fun Track.withEdit(edit: TrackEdit, artUri: String): Track = copy(
+    title = edit.title.ifBlank { title },
+    artist = edit.artist.ifBlank { artist },
+    albumArtUri = artUri.ifBlank { albumArtUri }
+)
+
+/** A song the user removed from the app library. The audio file stays on the phone. */
+data class DeletedSong(
+    val trackId: Long,
+    val path: String,
+    val size: Long,
+    val modifiedSec: Long
+) {
+    /** Same song even if the scanner gives it a new id, as long as path, size and time match. */
+    fun matches(track: Track): Boolean {
+        if (track.id == trackId) return true
+        if (path.isBlank() || track.filePath.isBlank()) return false
+        return path == track.filePath && size == track.fileSize && modifiedSec == track.dateModifiedSec
+    }
+}
+
+/** True when the song is on the deleted list, so a new scan must not bring it back. */
+fun isDeletedSong(track: Track, deleted: Collection<DeletedSong>): Boolean =
+    deleted.any { it.matches(track) }
+
+/** Keeps only songs that are not on the deleted list. */
+fun filterDeleted(tracks: List<Track>, deleted: Collection<DeletedSong>): List<Track> =
+    if (deleted.isEmpty()) tracks else tracks.filterNot { isDeletedSong(it, deleted) }
 
 data class AudioFeatures(
     val energy: Float,

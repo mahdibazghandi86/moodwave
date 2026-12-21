@@ -14,6 +14,9 @@ import com.moodwave.player.model.MoodDislike
 import com.moodwave.player.model.PlaybackSettings
 import com.moodwave.player.model.TemporaryLike
 import com.moodwave.player.model.Track
+import com.moodwave.player.model.TrackEdit
+import com.moodwave.player.model.filterDeleted
+import com.moodwave.player.model.withEdit
 import com.moodwave.player.model.forMood
 import com.moodwave.player.smart.SmartPlaylistEngine
 import kotlinx.coroutines.Dispatchers
@@ -49,6 +52,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     val lyrics: StateFlow<Map<Long, String>> = repo.lyrics
     val moodOverrides: StateFlow<Map<Long, String>> = repo.moodOverrides
     val trackTags: StateFlow<Map<Long, List<String>>> = repo.trackTags
+    /** Display overrides per song: edited title, artist, cover and tags. */
+    val trackEdits: StateFlow<Map<Long, TrackEdit>> = repo.trackEdits
     val queue: StateFlow<List<Track>> = playback.queue
     val features = MutableStateFlow<Map<Long, AudioFeatures>>(repo.featuresSnapshot())
     val mix = MutableStateFlow<DailyMix?>(repo.loadMix()?.takeIf { it.dateIso == today() })
@@ -109,16 +114,17 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             loading.value = true
             try {
-                val loaded = withContext(Dispatchers.IO) { MusicLibrary.loadTracks(app) }
-                rawTracks = loaded
+                val scanned = withContext(Dispatchers.IO) { MusicLibrary.loadTracks(app) }
+                // Deleted songs never come back, edited songs show edited values.
+                rawTracks = presentTracks(scanned)
                 applyFolderFilter()
                 // Every song gets heuristic features immediately so the mix can be built fast.
                 val current = repo.featuresSnapshot()
-                val missing = loaded.filter { it.id !in current }
+                val missing = rawTracks.filter { it.id !in current }
                 if (missing.isNotEmpty()) {
                     repo.putFeatures(missing.associate { it.id to HeuristicFeatures.fromTrack(it) }, persist = true)
                 }
-                val toAnalyze = loaded.filter { repo.featureOf(it.id)?.analyzed != true }
+                val toAnalyze = rawTracks.filter { repo.featureOf(it.id)?.analyzed != true }
                 analyzer.enqueue(toAnalyze)
                 features.value = repo.featuresSnapshot()
                 refreshLikes()
@@ -156,6 +162,23 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             out[id] = original.forMood(mood)
         }
         return out
+    }
+
+    /**
+     * The songs the app shows: scanned songs minus deleted ones, with display
+     * overrides (title, artist, cover) applied when the cover file still exists.
+     */
+    private fun presentTracks(scanned: List<Track>): List<Track> {
+        val deleted = repo.deletedSnapshot()
+        val visible = filterDeleted(scanned, deleted)
+        if (visible.none { repo.trackEditOf(it.id) != null }) return visible
+        return visible.map { track ->
+            val edit = repo.trackEditOf(track.id) ?: return@map track
+            val artUri = if (edit.coverPath.isNotBlank() && java.io.File(edit.coverPath).exists()) {
+                "file://" + edit.coverPath
+            } else ""
+            track.withEdit(edit, artUri)
+        }
     }
 
     private fun applyFolderFilter() {
@@ -400,6 +423,38 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     fun tagsOf(track: Track): List<String> {
         val custom = trackTags.value[track.id].orEmpty()
         return (track.genreKeys + moodOf(track).label + custom).distinct()
+    }
+
+    /**
+     * Saves the display override for one song and shows it everywhere right
+     * away: library, queue, player, mini player, notification and smart mix.
+     * The audio file and its tags are never rewritten.
+     */
+    fun saveTrackEdit(trackId: Long, title: String, artist: String, coverPath: String, tags: List<String>) {
+        repo.setTrackEdit(trackId, title, artist, coverPath, tags)
+        val updated = presentTracks(rawTracks).firstOrNull { it.id == trackId }
+        if (updated != null) {
+            rawTracks = rawTracks.map { if (it.id == trackId) updated else it }
+            applyFolderFilter()
+            playback.updateTrack(updated)
+        }
+        regenerateMix(updateLiveQueue = true)
+    }
+
+    /**
+     * Removes songs from the app library. The audio files stay on the phone and
+     * the mix is rebuilt without them. If a deleted song was playing, playback
+     * moves to the next song in the queue.
+     */
+    fun deleteSongs(ids: Set<Long>) {
+        if (ids.isEmpty()) return
+        val removed = rawTracks.filter { it.id in ids }
+        if (removed.isEmpty()) return
+        repo.deleteTracks(removed)
+        rawTracks = rawTracks.filterNot { it.id in ids }
+        applyFolderFilter()
+        playback.removeTracks(ids)
+        regenerateMix(updateLiveQueue = isSmartQueue())
     }
 
     fun setLyric(trackId: Long, text: String) {
