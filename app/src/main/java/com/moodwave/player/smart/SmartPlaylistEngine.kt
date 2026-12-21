@@ -384,6 +384,14 @@ object SmartPlaylistEngine {
         return result
     }
 
+    /**
+     * How much to trust a song's sound numbers. Real audio analysis counts
+     * fully; a metadata guess (heuristic or not analyzed) counts less, so a
+     * guess cannot pull the taste profile or the mix by itself.
+     */
+    internal fun confidenceWeight(f: AudioFeatures): Float =
+        if (f.analyzed && (f.source == "audio" || f.source == "manual")) 1f else 0.45f
+
     fun weightedSimilarity(a: AudioFeatures, b: AudioFeatures): Float {
         val va = a.vector()
         val vb = b.vector()
@@ -396,7 +404,9 @@ object SmartPlaylistEngine {
             weightSum += weights[i]
         }
         val distance = sqrt(sum / weightSum)
-        return (1f - distance).coerceIn(0f, 1f)
+        val similarity = (1f - distance).coerceIn(0f, 1f)
+        val trust = 0.70f + 0.30f * min(confidenceWeight(a), confidenceWeight(b))
+        return similarity * trust
     }
 
     private fun buildProfile(
@@ -500,14 +510,18 @@ object SmartPlaylistEngine {
         val centroid = if (positive.isEmpty()) {
             libraryAverage
         } else {
-            val weighted = weightedAverageVector(positive.map { featureOf(it) to (affinity[it.id] ?: 0f) })
+            val weighted = weightedAverageVector(
+                positive.map { featureOf(it) to (affinity[it.id] ?: 0f) * confidenceWeight(featureOf(it)) }
+            )
             blendVectors(weighted, libraryAverage, 0.80f)
         }
 
         // Time-of-day taste: what the listener enjoys at this hour shapes today's sound.
         val daypartTracks = tracks.filter { (daypartWeights[it.id] ?: 0f) > 0.20f }
         val daypartCentroid = if (daypartTracks.size >= 3) {
-            weightedAverageVector(daypartTracks.map { featureOf(it) to (daypartWeights[it.id] ?: 0f) })
+            weightedAverageVector(
+                daypartTracks.map { featureOf(it) to (daypartWeights[it.id] ?: 0f) * confidenceWeight(featureOf(it)) }
+            )
         } else null
 
         var baseValence = centroid[0]
@@ -546,7 +560,9 @@ object SmartPlaylistEngine {
 
         val negative = tracks.filter { (affinity[it.id] ?: 0f) < -0.20f }
         val negativeCentroid = if (negative.isEmpty()) null else {
-            weightedAverageVector(negative.map { featureOf(it) to -(affinity[it.id] ?: 0f) })
+            weightedAverageVector(
+                negative.map { featureOf(it) to -(affinity[it.id] ?: 0f) * confidenceWeight(featureOf(it)) }
+            )
         }
 
         val artistAffinity = HashMap<String, Float>()
@@ -645,10 +661,12 @@ object SmartPlaylistEngine {
             "Discovery" -> floatArrayOf(0.32f, 0.16f, 0.24f, 0.14f, 0.08f, 0.06f)
             else -> floatArrayOf(0.34f, 0.20f, 0.08f, 0.26f, 0.08f, 0.04f)
         }
-        var score = weights[0] * tasteSim +
+        // A metadata guess counts less for taste fit and mood fit.
+        val confidence = confidenceWeight(f)
+        var score = weights[0] * tasteSim * confidence +
             weights[1] * affinityNorm +
             weights[2] * novelty +
-            weights[3] * moodFit +
+            weights[3] * moodFit * (0.60f + 0.40f * confidence) +
             weights[4] * genreFit +
             weights[5] * artistAff
         score += likeBonus
@@ -738,11 +756,14 @@ object SmartPlaylistEngine {
     private fun averageVector(features: List<AudioFeatures>): FloatArray {
         if (features.isEmpty()) return floatArrayOf(0.5f, 0.5f, 0.55f, 0.5f, 0.25f, 0.5f)
         val out = FloatArray(6)
+        var total = 0f
         for (f in features) {
+            val w = confidenceWeight(f)
             val v = f.vector()
-            for (i in out.indices) out[i] += v[i]
+            for (i in out.indices) out[i] += v[i] * w
+            total += w
         }
-        for (i in out.indices) out[i] /= features.size
+        if (total > 1e-9f) for (i in out.indices) out[i] /= total
         return out
     }
 

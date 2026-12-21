@@ -39,7 +39,8 @@ object AudioFeatureExtractor {
      */
     fun analyze(samples: FloatArray, sampleRate: Int = ANALYSIS_SAMPLE_RATE): AudioFeatures {
         if (samples.size < FRAME_SIZE * 2) {
-            return AudioFeatures.DEFAULT.copy(source = "audio-short", analyzed = true)
+            // Not really analyzed, so the next scan can try again.
+            return AudioFeatures.DEFAULT.copy(source = "audio-short", analyzed = false)
         }
 
         val window = FloatArray(FRAME_SIZE) { i ->
@@ -49,7 +50,10 @@ object AudioFeatureExtractor {
         val im = FloatArray(FRAME_SIZE)
         val magnitude = FloatArray(FRAME_SIZE / 2)
         val previousMagnitude = FloatArray(FRAME_SIZE / 2)
-        val chroma = FloatArray(12)
+        val frameChromas = ArrayList<FloatArray>()
+        val frameRms = ArrayList<Float>()
+        val vocalRatios = ArrayList<Float>()
+        val vocalEnergies = ArrayList<Float>()
         val fluxSeries = ArrayList<Float>()
 
         var rmsSum = 0.0
@@ -82,6 +86,8 @@ object AudioFeatureExtractor {
             var weightedFreq = 0.0
             var highEnergy = 0.0
             var totalEnergy = 0.0
+            var vocalEnergy = 0.0
+            val frameChroma = FloatArray(12)
             for (bin in 1 until FRAME_SIZE / 2) {
                 val mag = sqrt(re[bin] * re[bin] + im[bin] * im[bin]).toDouble()
                 magnitude[bin] = mag.toFloat()
@@ -91,12 +97,18 @@ object AudioFeatureExtractor {
                 val power = mag * mag
                 totalEnergy += power
                 if (freq >= 4000.0) highEnergy += power
+                // Voice lives mostly in 300-3400 Hz.
+                if (freq in 300.0..3400.0) vocalEnergy += power
                 if (freq in 80.0..2000.0) {
                     val midi = 69.0 + 12.0 * log2(freq / 440.0)
                     val pitchClass = ((midi.roundToInt() % 12) + 12) % 12
-                    chroma[pitchClass] += power.toFloat()
+                    frameChroma[pitchClass] += power.toFloat()
                 }
             }
+            frameChromas.add(frameChroma)
+            frameRms.add(rms.toFloat())
+            vocalRatios.add((vocalEnergy / (totalEnergy + 1e-9)).toFloat())
+            vocalEnergies.add(vocalEnergy.toFloat())
 
             if (sumMag > 1e-9) {
                 centroidSum += weightedFreq / sumMag
@@ -118,7 +130,7 @@ object AudioFeatureExtractor {
         }
 
         if (frameCount == 0) {
-            return AudioFeatures.DEFAULT.copy(source = "audio-short", analyzed = true)
+            return AudioFeatures.DEFAULT.copy(source = "audio-short", analyzed = false)
         }
 
         val meanRms = rmsSum / frameCount
@@ -136,7 +148,10 @@ object AudioFeatureExtractor {
         val (tempo, beatStrength) = estimateTempo(fluxSeries.toFloatArray(), sampleRate)
         val tempoNorm = clamp01((tempo - 55f) / 145f)
 
-        val modeScore = estimateModeScore(chroma)
+        // Key (mode) uses only loud frames, so a quiet intro or break does not
+        // pull the result. Chroma of loud frames is power-weighted anyway.
+        val chroma = loudFrameChroma(frameChromas, frameRms)
+        val (modeScore, modeConfidence, chromaConcentration) = estimateModeScore(chroma)
 
         val energy = clamp01(0.55f * rmsNorm + 0.25f * fluxNorm + 0.20f * tempoNorm)
         val acousticness = clamp01(
@@ -146,17 +161,26 @@ object AudioFeatureExtractor {
                 0.15f * (1f - fluxNorm) +
                 0.05f * (1f - zcrNorm)
         )
+        // Only trust major/minor when chroma is focused. When it is not (rap,
+        // Persian songs, noise), tempo, energy and brightness matter more.
+        val modeWeight = 0.34f * modeConfidence
+        val otherWeight = 1f + (1f - modeConfidence) * 0.6f
         val valence = clamp01(
-            0.46f + 0.34f * modeScore +
+            0.46f + modeWeight * modeScore +
+                otherWeight * (
                 0.22f * (tempoNorm - 0.5f) +
                 0.14f * (energy - 0.5f) +
                 0.10f * (brightness - 0.5f) +
                 0.08f * (highRatio - 0.5f)
+                )
         )
         val danceability = clamp01(
             0.45f * beatStrength +
                 0.35f * exp(-((tempo - 116f) / 46f).pow(2)) +
                 0.20f * energy
+        )
+        val instrumentalness = estimateInstrumentalness(
+            vocalRatios, vocalEnergies, chromaConcentration, fluxNorm
         )
 
         return AudioFeatures(
@@ -167,7 +191,7 @@ object AudioFeatureExtractor {
             acousticness = acousticness,
             brightness = brightness,
             loudnessDb = rmsDb,
-            instrumentalness = 0.25f,
+            instrumentalness = instrumentalness,
             analyzed = true,
             source = "audio"
         )
@@ -187,11 +211,11 @@ object AudioFeatureExtractor {
         )
         val results = parts.map { analyze(it, sampleRate) }
         val weights = floatArrayOf(0.30f, 0.45f, 0.25f)
-        var energy = 0f; var valence = 0f; var dance = 0f; var acous = 0f; var bright = 0f; var loud = 0f
+        var energy = 0f; var valence = 0f; var dance = 0f; var acous = 0f; var bright = 0f; var loud = 0f; var inst = 0f
         results.forEachIndexed { i, f ->
             val w = weights[i]
             energy += f.energy * w; valence += f.valence * w; dance += f.danceability * w
-            acous += f.acousticness * w; bright += f.brightness * w; loud += f.loudnessDb * w
+            acous += f.acousticness * w; bright += f.brightness * w; loud += f.loudnessDb * w; inst += f.instrumentalness * w
         }
         val middle = results[1]
         return AudioFeatures(
@@ -202,7 +226,7 @@ object AudioFeatureExtractor {
             acousticness = clamp01(acous),
             brightness = clamp01(bright),
             loudnessDb = loud,
-            instrumentalness = middle.instrumentalness,
+            instrumentalness = clamp01(inst),
             analyzed = true,
             source = "audio"
         )
@@ -221,7 +245,7 @@ object AudioFeatureExtractor {
         acousticness = clamp01(0.60f * audio.acousticness + 0.40f * hint.acousticness),
         brightness = clamp01(0.70f * audio.brightness + 0.30f * hint.brightness),
         loudnessDb = audio.loudnessDb,
-        instrumentalness = hint.instrumentalness,
+        instrumentalness = clamp01(0.70f * audio.instrumentalness + 0.30f * hint.instrumentalness),
         analyzed = true,
         source = "audio"
     )
@@ -273,9 +297,10 @@ object AudioFeatureExtractor {
         return if (bestCorr <= 0.0) 110f to 0.2f else bpm to max(0.15f, strength)
     }
 
-    private fun estimateModeScore(chroma: FloatArray): Float {
+    /** Returns (mode score, confidence, chroma concentration). */
+    private fun estimateModeScore(chroma: FloatArray): Triple<Float, Float, Float> {
         val total = chroma.sum()
-        if (total < 1e-9f) return 0f
+        if (total < 1e-9f) return Triple(0f, 0f, 0f)
         var bestMajor = -2f
         var bestMinor = -2f
         for (shift in 0..11) {
@@ -283,7 +308,57 @@ object AudioFeatureExtractor {
             bestMajor = max(bestMajor, correlation(rotated, majorProfile))
             bestMinor = max(bestMinor, correlation(rotated, minorProfile))
         }
-        return (bestMajor - bestMinor).coerceIn(-0.6f, 0.6f)
+        val score = (bestMajor - bestMinor).coerceIn(-0.6f, 0.6f)
+        // How much of the chroma sits on the strongest pitch class (1/12 is flat).
+        val concentration = (chroma.maxOrNull() ?: 0f) / total
+        val corrConfidence = clamp01((max(bestMajor, bestMinor) - 0.35f) / 0.45f)
+        val concConfidence = clamp01((concentration - 0.14f) / 0.22f)
+        val confidence = (0.55f * corrConfidence + 0.45f * concConfidence).coerceIn(0f, 1f)
+        return Triple(score, confidence, concentration)
+    }
+
+    /** Chroma from the louder 60% of frames only. */
+    private fun loudFrameChroma(frameChromas: List<FloatArray>, frameRms: List<Float>): FloatArray {
+        val out = FloatArray(12)
+        if (frameRms.isEmpty()) return out
+        val sorted = frameRms.sorted()
+        val threshold = sorted[(sorted.size * 0.4).toInt().coerceAtMost(sorted.size - 1)]
+        for ((i, fc) in frameChromas.withIndex()) {
+            if (frameRms[i] < threshold) continue
+            for (p in 0..11) out[p] += fc[p]
+        }
+        return out
+    }
+
+    /**
+     * Instrumental guess: steady energy in the voice band and a steady voice-band
+     * share look instrumental. Fast changes in that share look like a voice.
+     */
+    private fun estimateInstrumentalness(
+        vocalRatios: List<Float>,
+        vocalEnergies: List<Float>,
+        chromaConcentration: Float,
+        fluxNorm: Float
+    ): Float {
+        if (vocalRatios.isEmpty()) return 0.25f
+        val ratioMean = vocalRatios.average().toFloat()
+        val ratioStd = stdOf(vocalRatios, ratioMean)
+        val energyMean = vocalEnergies.average().toFloat()
+        val energyStd = stdOf(vocalEnergies, energyMean)
+        val energyCv = if (energyMean > 1e-9f) energyStd / energyMean else 0f
+        val stability = clamp01(1f - energyCv)
+        val steadyShare = clamp01(1f - ratioStd * 3.5f)
+        val tonal = clamp01((chromaConcentration - 0.08f) / 0.40f)
+        val calmFlux = clamp01(1f - fluxNorm)
+        val value = 0.30f * stability + 0.30f * steadyShare + 0.20f * tonal + 0.20f * calmFlux
+        return value.coerceIn(0.02f, 0.98f)
+    }
+
+    private fun stdOf(values: List<Float>, mean: Float): Float {
+        if (values.isEmpty()) return 0f
+        var sum = 0.0
+        for (v in values) sum += (v - mean) * (v - mean)
+        return sqrt(sum / values.size).toFloat()
     }
 
     private fun correlation(a: FloatArray, b: FloatArray): Float {
@@ -470,17 +545,14 @@ object HeuristicFeatures {
             acousticness += 0.12f; instrumentalness += 0.15f
         }
 
-        // Small deterministic variation prevents every unknown song from looking identical.
-        val hash = (track.artistKey + "|" + title + "|" + track.album.lowercase()).hashCode()
-        val j1 = ((hash and 0xFFFF) / 65535f - 0.5f) * 0.10f
-        val j2 = (((hash ushr 8) and 0xFFFF) / 65535f - 0.5f) * 0.10f
-
-        energy = (energy + j1).coerceIn(0.05f, 0.95f)
-        valence = (valence + j2).coerceIn(0.05f, 0.95f)
-        tempo = (tempo + j1 * 30f).coerceIn(55f, 190f)
-        danceability = (danceability + j2 * 0.4f).coerceIn(0.05f, 0.95f)
+        // Unknown songs get neutral values only, so the same song looks the
+        // same on every phone and does not pull the mix by luck.
+        energy = energy.coerceIn(0.05f, 0.95f)
+        valence = valence.coerceIn(0.05f, 0.95f)
+        tempo = tempo.coerceIn(55f, 190f)
+        danceability = danceability.coerceIn(0.05f, 0.95f)
         acousticness = acousticness.coerceIn(0.02f, 0.95f)
-        brightness = (brightness + j1 * 0.5f).coerceIn(0.05f, 0.95f)
+        brightness = brightness.coerceIn(0.05f, 0.95f)
         instrumentalness = instrumentalness.coerceIn(0f, 0.95f)
         val loudness = -24f + energy * 18f
 

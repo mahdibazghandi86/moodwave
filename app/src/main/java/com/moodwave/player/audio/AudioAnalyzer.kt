@@ -33,7 +33,8 @@ class AudioAnalyzer(context: Context, private val repo: AppRepository) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val channel = Channel<Long>(Channel.UNLIMITED)
     private val pending = ConcurrentHashMap<Long, Track>()
-    private val seen = HashSet<Long>()
+    /** Songs queued right now. Cleared when done, so a later scan can retry. */
+    private val queued = ConcurrentHashMap<Long, Boolean>()
     private var done = 0
     private var total = 0
     private var audioAnalyzed = 0
@@ -46,6 +47,7 @@ class AudioAnalyzer(context: Context, private val repo: AppRepository) {
         scope.launch {
             for (trackId in channel) {
                 val track = pending.remove(trackId)
+                queued.remove(trackId)
                 if (track != null) {
                     analyze(track)
                     done++
@@ -56,13 +58,14 @@ class AudioAnalyzer(context: Context, private val repo: AppRepository) {
         }
     }
 
-    /** Queues songs that do not have stored features yet. */
+    /**
+     * Queues songs that do not have stored features yet. Songs whose decode
+     * failed before have analyzed = false, so the next scan tries them again.
+     */
     fun enqueue(tracks: List<Track>) {
         val added = ArrayList<Track>()
-        synchronized(seen) {
-            for (track in tracks) {
-                if (seen.add(track.id)) added.add(track)
-            }
+        for (track in tracks) {
+            if (queued.putIfAbsent(track.id, true) == null) added.add(track)
         }
         if (added.isEmpty()) return
         total += added.size
@@ -85,10 +88,12 @@ class AudioAnalyzer(context: Context, private val repo: AppRepository) {
                 audioAnalyzed++
                 AudioFeatureExtractor.mergeWithHint(audio, hint)
             } else {
-                hint
+                // Decode failed: keep the guess but mark it not analyzed,
+                // so the next scan tries this song again.
+                hint.copy(source = "heuristic-failed")
             }
         } catch (_: Throwable) {
-            hint
+            hint.copy(source = "heuristic-failed")
         }
         repo.putFeature(track.id, features, persist = false)
         sincePersist++

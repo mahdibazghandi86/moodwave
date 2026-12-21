@@ -49,6 +49,11 @@ class SmartPlaylistEngineTest {
         loudnessDb = -12f
     )
 
+    private fun audioFeatures(valence: Float, energy: Float) = features(valence, energy).copy(
+        analyzed = true,
+        source = "audio"
+    )
+
     private fun variedLibrary(count: Int): List<Track> =
         (1..count).map { i -> track(i.toLong(), "Artist $i") }
 
@@ -184,7 +189,8 @@ class SmartPlaylistEngineTest {
         assertEquals(4, similar.size)
         val sadIds = sadTracks.map { it.id }.toSet()
         assertEquals(sadIds, similar.map { it.trackId }.toSet())
-        assertTrue(similar.all { it.score > 0.9f })
+        // Guessed features count a little less, so raw scores are a bit lower.
+        assertTrue(similar.all { it.score > 0.7f })
     }
 
     private fun sameSoundLibrary(count: Int): List<Track> =
@@ -294,6 +300,58 @@ class SmartPlaylistEngineTest {
         // The Rap tag cap is respected even though each song also has the Other tag.
         val rapCount = rapOnly.count { it.id in ids }
         assertTrue("Rap tag cap: $rapCount", rapCount <= 5)
+    }
+
+    @Test
+    fun guessedFeaturesCountLessThanAnalyzedFeatures() {
+        val guessed = features(0.8f, 0.8f)
+        val analyzed = audioFeatures(0.8f, 0.8f)
+        assertTrue(SmartPlaylistEngine.confidenceWeight(analyzed) > SmartPlaylistEngine.confidenceWeight(guessed))
+        assertEquals(1f, SmartPlaylistEngine.confidenceWeight(analyzed), 0.001f)
+        assertTrue(
+            SmartPlaylistEngine.weightedSimilarity(analyzed, analyzed) >
+                SmartPlaylistEngine.weightedSimilarity(guessed, guessed)
+        )
+        // A failed decode (heuristic-failed, not analyzed) also counts less.
+        val failed = guessed.copy(source = "heuristic-failed")
+        assertTrue(SmartPlaylistEngine.confidenceWeight(failed) < 1f)
+    }
+
+    @Test
+    fun analyzedSongIsPickedBeforeAnIdenticalGuessedSong() {
+        val liked = track(1, "Artist 1")
+        val analyzedCandidate = track(2, "Artist 2")
+        val guessedCandidate = track(3, "Artist 3")
+        val fillers = (4L..24L).map { id -> track(id, "Artist $id") }
+        val tracks = listOf(liked, analyzedCandidate, guessedCandidate) + fillers
+        val featureMap = buildMap {
+            put(liked.id, audioFeatures(0.9f, 0.9f))
+            put(analyzedCandidate.id, audioFeatures(0.9f, 0.9f))
+            put(guessedCandidate.id, features(0.9f, 0.9f))
+            fillers.forEach { put(it.id, features(0.5f, 0.5f)) }
+        }
+        val likes = listOf(TemporaryLike(liked.id, now - 1_000L, now + 5 * 86_400_000L))
+
+        val mix = SmartPlaylistEngine.generate(
+            tracks = tracks,
+            features = featureMap,
+            events = emptyList(),
+            likes = likes,
+            nowMs = now,
+            dateIso = "2026-12-18",
+            size = 5,
+            seed = 13L
+        )
+
+        val ids = mix.entries.map { it.trackId }
+        assertTrue(liked.id in ids)
+        val analyzedPos = ids.indexOf(analyzedCandidate.id)
+        val guessedPos = ids.indexOf(guessedCandidate.id)
+        assertTrue("analyzed song must be in the mix", analyzedPos >= 0)
+        assertTrue(
+            "analyzed song ($analyzedPos) should come before guessed song ($guessedPos)",
+            guessedPos < 0 || analyzedPos < guessedPos
+        )
     }
 
     @Test

@@ -47,8 +47,91 @@ class AudioFeatureExtractorTest {
     @Test
     fun shortInputFallsBackToDefault() {
         val features = AudioFeatureExtractor.analyze(FloatArray(100), 16000)
-        assertTrue(features.analyzed)
+        // Not really analyzed, so a later scan can try again.
+        assertTrue(!features.analyzed)
         assertEquals("audio-short", features.source)
+    }
+
+    private fun tone(freqs: List<Double>, seconds: Int = 8, sampleRate: Int = 16000): FloatArray {
+        val samples = FloatArray(sampleRate * seconds)
+        for (i in samples.indices) {
+            var v = 0.0
+            for (f in freqs) v += sin(2.0 * PI * f * i / sampleRate)
+            samples[i] = (v / freqs.size * 0.5).toFloat()
+        }
+        return samples
+    }
+
+    @Test
+    fun steadyToneLooksMoreInstrumentalThanMovingVoiceLikeTone() {
+        val steady = AudioFeatureExtractor.analyze(tone(listOf(440.0)), 16000)
+        // Voice-like: the pitch jumps across the voice band, like syllables.
+        val sampleRate = 16000
+        val seconds = 8
+        val moving = FloatArray(sampleRate * seconds)
+        val segment = sampleRate / 5
+        for (i in moving.indices) {
+            val high = (i / segment) % 2 == 0
+            val freq = if (high) 1200.0 else 300.0
+            val vowel = sin(2.0 * PI * freq * i / sampleRate) +
+                0.5 * sin(2.0 * PI * freq * 2.0 * i / sampleRate)
+            moving[i] = (vowel * 0.35).toFloat()
+        }
+        val vocalLike = AudioFeatureExtractor.analyze(moving, sampleRate)
+        assertTrue(
+            "steady ${steady.instrumentalness} vs moving ${vocalLike.instrumentalness}",
+            steady.instrumentalness > vocalLike.instrumentalness + 0.10f
+        )
+        assertTrue(steady.instrumentalness in 0f..1f)
+        assertTrue(vocalLike.instrumentalness in 0f..1f)
+    }
+
+    @Test
+    fun majorChordSoundsHappierThanMinorChord() {
+        val major = AudioFeatureExtractor.analyze(tone(listOf(261.63, 329.63, 392.0)), 16000)
+        val minor = AudioFeatureExtractor.analyze(tone(listOf(261.63, 311.13, 392.0)), 16000)
+        assertTrue("major ${major.valence} vs minor ${minor.valence}", major.valence > minor.valence)
+    }
+
+    @Test
+    fun noiseDoesNotGetAnExtremeValenceFromTheModeGuess() {
+        val sampleRate = 16000
+        val random = java.util.Random(7L)
+        val noise = FloatArray(sampleRate * 8) { (random.nextFloat() * 2f - 1f) * 0.3f }
+        val features = AudioFeatureExtractor.analyze(noise, sampleRate)
+        // Flat chroma means low mode trust, so valence stays near the middle.
+        assertTrue("noise valence was ${features.valence}", features.valence in 0.25f..0.75f)
+        assertTrue(features.instrumentalness in 0f..1f)
+    }
+
+    @Test
+    fun unknownSongsGetNeutralFeaturesWithoutRandomJitter() {
+        val first = HeuristicFeatures.fromTrack(track("Some Plain Song"))
+        val second = HeuristicFeatures.fromTrack(
+            Track(
+                id = 99,
+                title = "Another Tune",
+                artist = "Different Artist",
+                album = "Different Album",
+                albumId = 99,
+                durationMs = 200_000L,
+                genre = "",
+                year = 2020,
+                trackNumber = 1,
+                dateAddedSec = 0,
+                dateModifiedSec = 0,
+                uri = "content://media/external/audio/media/99",
+                albumArtUri = "",
+                mimeType = "audio/mpeg"
+            )
+        )
+        // No genre and no mood words: both are neutral, not lucky or unlucky.
+        assertEquals(first, second)
+        assertEquals(0.5f, first.energy, 0.001f)
+        assertEquals(0.5f, first.valence, 0.001f)
+        assertEquals(110f, first.tempo, 0.001f)
+        assertTrue(!first.analyzed)
+        assertEquals("heuristic", first.source)
     }
 
     @Test
