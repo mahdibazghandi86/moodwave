@@ -56,6 +56,11 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     /** Songs in the favorites list (permanent heart). */
     val lovedIds = MutableStateFlow<Set<Long>>(emptySet())
     val likedDetails = MutableStateFlow<Map<Long, TemporaryLike>>(emptyMap())
+    /** Heart-tap count per song, for the counter on the heart button. */
+    val likeCounts = MutableStateFlow<Map<Long, Int>>(emptyMap())
+    /** Bumps on every mood reset, so the home page can show a confirmation. */
+    private val _moodResetSignal = MutableStateFlow(0)
+    val moodResetSignal: StateFlow<Int> = _moodResetSignal
     /** True while the active queue is the smart Daily Mix. */
     val smartQueueState = MutableStateFlow(false)
     val libraryFilter = MutableStateFlow(LibraryFilter.ALL)
@@ -202,7 +207,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             seed = date.hashCode().toLong() * 31L,
             dislikes = repo.dislikesSnapshot(),
             seedTrack = anchor,
-            tagOverrides = repo.trackTags.value
+            tagOverrides = repo.trackTags.value,
+            moodResetAtMs = repo.settings.value.moodResetAtMs
         )
         repo.saveMix(generated)
         mix.value = generated
@@ -228,7 +234,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             nowMs = System.currentTimeMillis(),
             excludeIds = repo.dislikesInMood(currentMoodForDislikes()),
             dislikes = repo.dislikesSnapshot(),
-            tagOverrides = repo.trackTags.value
+            tagOverrides = repo.trackTags.value,
+            moodResetAtMs = repo.settings.value.moodResetAtMs
         )
         val newEntries = extended.entries.drop(current.entries.size)
         if (newEntries.isEmpty()) return emptyList()
@@ -354,10 +361,25 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         regenerateMix(updateLiveQueue = true)
     }
 
-    /** Permanent favorite (heart). Also gives a strong positive signal to the smart mix. */
-    fun toggleLove(trackId: Long) {
-        repo.toggleLove(trackId, System.currentTimeMillis())
+    /**
+     * One heart tap = one more like. The button shows the stored count, and it
+     * never toggles off. The engine still sees one active like per song.
+     */
+    fun addLike(trackId: Long) {
+        repo.addLike(trackId, System.currentTimeMillis())
         refreshLikes()
+        regenerateMix(updateLiveQueue = true)
+    }
+
+    /**
+     * Clears only the mood layer. Likes, tags, genres, favorite artists and
+     * long-term taste stay. The mood starts neutral and forms again from
+     * listening after this moment. The playing song is not stopped; the queue
+     * after it is replaced right away.
+     */
+    fun resetMood() {
+        repo.updateSettings(repo.settings.value.copy(moodResetAtMs = System.currentTimeMillis()))
+        _moodResetSignal.value = _moodResetSignal.value + 1
         regenerateMix(updateLiveQueue = true)
     }
 
@@ -437,6 +459,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         likedIds.value = active.map { it.trackId }.toSet()
         lovedIds.value = active.filter { it.isLoved }.map { it.trackId }.toSet()
         likedDetails.value = active.associateBy { it.trackId }
+        likeCounts.value = repo.likeCountsSnapshot()
     }
 
     fun updateSettings(transform: (PlaybackSettings) -> PlaybackSettings) {

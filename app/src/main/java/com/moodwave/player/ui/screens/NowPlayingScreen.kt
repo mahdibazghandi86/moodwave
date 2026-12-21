@@ -27,7 +27,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -78,8 +77,8 @@ fun NowPlayingScreen(viewModel: PlayerViewModel, onClose: () -> Unit) {
     val position by viewModel.positionMs.collectAsStateWithLifecycle()
     val duration by viewModel.durationMs.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
-    val lovedIds by viewModel.lovedIds.collectAsStateWithLifecycle()
     val likedDetails by viewModel.likedDetails.collectAsStateWithLifecycle()
+    val likeCounts by viewModel.likeCounts.collectAsStateWithLifecycle()
     val dislikes by viewModel.dislikes.collectAsStateWithLifecycle()
     val mix by viewModel.mix.collectAsStateWithLifecycle()
     val smartQueue by viewModel.smartQueueState.collectAsStateWithLifecycle()
@@ -97,7 +96,7 @@ fun NowPlayingScreen(viewModel: PlayerViewModel, onClose: () -> Unit) {
     val gradient = moodGradient(mood)
     val similar = remember(current.id, tracks, features, moodOverrides, dislikes) { viewModel.similarFor(current) }
     val fraction = scrubFraction ?: if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
-    val loved = current.id in lovedIds
+    val likeCount = likeCounts[current.id] ?: 0
     // Only a temporary 7-day like counts for the signal button; the heart is separate.
     val liked = likedDetails[current.id]?.isLoved == false
     // A dislike counts only in the mood it was made in.
@@ -184,13 +183,13 @@ fun NowPlayingScreen(viewModel: PlayerViewModel, onClose: () -> Unit) {
                             }
                             scrubFraction = null
                         },
-                        loved = loved,
+                        likeCount = likeCount,
                         liked = liked,
                         disliked = disliked,
                         isSmart = isSmart,
                         speedInfo = speedInfo,
                         hasLyric = lyric != null,
-                        onLove = { viewModel.toggleLove(current.id) },
+                        onLove = { viewModel.addLike(current.id) },
                         onSignal = { viewModel.toggleSignal(current.id) },
                         onLyrics = { showLyrics = true },
                         onSettings = { showSettings = true }
@@ -249,7 +248,7 @@ private fun PlayerPage(
     scrubFraction: Float?,
     onScrub: (Float?) -> Unit,
     onScrubDone: () -> Unit,
-    loved: Boolean,
+    likeCount: Int,
     liked: Boolean,
     disliked: Boolean,
     isSmart: Boolean,
@@ -293,12 +292,26 @@ private fun PlayerPage(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            IconButton(onClick = onLove) {
+            // Heart with a like counter: each tap adds one like. No on/off state.
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .clickable { onLove() }
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
                 Icon(
-                    imageVector = if (loved) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                    contentDescription = if (loved) "Remove from favorites" else "Add to favorites",
-                    tint = if (loved) SpotifyGreen else Color.White,
-                    modifier = Modifier.size(26.dp)
+                    imageVector = Icons.Default.Favorite,
+                    contentDescription = "Add a like",
+                    tint = Color.White,
+                    modifier = Modifier.size(24.dp)
+                )
+                Text(
+                    text = likeCount.toString(),
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
                 )
             }
             // One signal button for the smart mix: none -> like -> dislike -> none.

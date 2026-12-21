@@ -41,6 +41,7 @@ import com.moodwave.player.ui.theme.TextSecondary
 fun LibraryScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
     val tracks by viewModel.tracks.collectAsStateWithLifecycle()
     val lovedIds by viewModel.lovedIds.collectAsStateWithLifecycle()
+    val likeCounts by viewModel.likeCounts.collectAsStateWithLifecycle()
     val filter by viewModel.libraryFilter.collectAsStateWithLifecycle()
     val currentTrack by viewModel.currentTrack.collectAsStateWithLifecycle()
     // Newest songs first.
@@ -116,12 +117,21 @@ fun LibraryScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
                         isCurrent = currentTrack?.id == track.id,
                         trailing = if (liked) {
                             {
-                                Icon(
-                                    imageVector = Icons.Default.Favorite,
-                                    contentDescription = "In favorites",
-                                    tint = SpotifyGreen,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Default.Favorite,
+                                        contentDescription = "In favorites",
+                                        tint = SpotifyGreen,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = (likeCounts[track.id] ?: 0).toString(),
+                                        color = SpotifyGreen,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(start = 3.dp)
+                                    )
+                                }
                             }
                         } else null
                     ) {

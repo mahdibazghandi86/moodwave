@@ -28,8 +28,11 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -66,9 +69,15 @@ fun HomeScreen(
     val mix by viewModel.mix.collectAsStateWithLifecycle()
     val currentTrack by viewModel.currentTrack.collectAsStateWithLifecycle()
     val analysis by viewModel.analysis.collectAsStateWithLifecycle()
+    val moodResetSignal by viewModel.moodResetSignal.collectAsStateWithLifecycle()
+    val snackbarHost = remember { SnackbarHostState() }
+    LaunchedEffect(moodResetSignal) {
+        if (moodResetSignal > 0) snackbarHost.showSnackbar("Mood reset")
+    }
     val byId = remember(tracks) { tracks.associateBy { it.id } }
     val mixTracks = remember(mix, byId) { mix?.entries?.mapNotNull { byId[it.trackId] } ?: emptyList() }
 
+    Box(Modifier.fillMaxSize()) {
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(AppBackground),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp)
@@ -140,7 +149,8 @@ fun HomeScreen(
                         viewModel.playDailyMix()
                         onOpenPlayer()
                     },
-                    onExtend = { viewModel.extendMix() }
+                    onExtend = { viewModel.extendMix() },
+                    onResetMood = { viewModel.resetMood() }
                 )
                 Spacer(Modifier.height(14.dp))
             }
@@ -193,10 +203,20 @@ fun HomeScreen(
             }
         }
     }
+    SnackbarHost(
+        hostState = snackbarHost,
+        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp)
+    )
+    }
 }
 
 @Composable
-private fun MixHero(mix: DailyMix, onPlay: () -> Unit, onExtend: () -> Unit) {
+private fun MixHero(
+    mix: DailyMix,
+    onPlay: () -> Unit,
+    onExtend: () -> Unit,
+    onResetMood: () -> Unit
+) {
     val mood = Mood.entries.firstOrNull { m -> mix.moodChips.any { it.label == m.label } } ?: Mood.BALANCED
     val colors = moodGradient(mood)
     Column(
@@ -251,6 +271,19 @@ private fun MixHero(mix: DailyMix, onPlay: () -> Unit, onExtend: () -> Unit) {
                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("Add 10 songs", fontWeight = FontWeight.SemiBold)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedButton(
+                onClick = onResetMood,
+                shape = RoundedCornerShape(50),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
+            ) {
+                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Reset mood", fontWeight = FontWeight.SemiBold)
             }
         }
         Spacer(Modifier.height(10.dp))

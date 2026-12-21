@@ -355,6 +355,132 @@ class SmartPlaylistEngineTest {
     }
 
     @Test
+    fun moodResetReturnsMoodToNeutralButKeepsTasteAndLikes() {
+        val tracks = variedLibrary(40)
+        val features = tracks.associate { it.id to features(0.1f, 0.2f) }
+        val sadSong = tracks[0]
+        val preReset = now - 10L * 86_400_000L
+        val resetAt = now - 1L * 86_400_000L
+        val sadEvents = listOf(
+            PlayEvent(sadSong.id, EventKind.COMPLETE, sadSong.durationMs, sadSong.durationMs, preReset),
+            PlayEvent(tracks[1].id, EventKind.COMPLETE, sadSong.durationMs, sadSong.durationMs, preReset)
+        )
+        // Without a reset the sad listening rules the mood.
+        val beforeReset = SmartPlaylistEngine.generate(
+            tracks = tracks,
+            features = features,
+            events = sadEvents,
+            likes = emptyList(),
+            nowMs = now,
+            dateIso = "2026-12-18",
+            size = 10,
+            seed = 21L
+        )
+        assertEquals("Mostly sad & slow", beforeReset.moodLabel)
+
+        // A loved song is taste. A reset must not drop it.
+        val lovedSong = tracks[5]
+        val loves = listOf(TemporaryLike(lovedSong.id, preReset, Long.MAX_VALUE))
+        val afterReset = SmartPlaylistEngine.generate(
+            tracks = tracks,
+            features = features,
+            events = sadEvents,
+            likes = loves,
+            nowMs = now,
+            dateIso = "2026-12-18",
+            size = 10,
+            seed = 21L,
+            moodResetAtMs = resetAt
+        )
+        assertEquals("Balanced moods", afterReset.moodLabel)
+        val ids = afterReset.entries.map { it.trackId }
+        assertTrue("loved song stays in the mix after a reset", lovedSong.id in ids)
+        assertTrue(
+            afterReset.entries.first { it.trackId == lovedSong.id }.reason.contains("favorites")
+        )
+        assertEquals(10, ids.size)
+        assertEquals(ids.size, ids.toSet().size)
+    }
+
+    @Test
+    fun listeningAfterResetShapesTheNewMood() {
+        val tracks = variedLibrary(40)
+        val featureMap = tracks.associate { t ->
+            if (t.id <= 4L) t.id to features(0.9f, 0.85f) else t.id to features(0.1f, 0.2f)
+        }
+        val preReset = now - 10L * 86_400_000L
+        val resetAt = now - 1L * 86_400_000L
+        val events = ArrayList<PlayEvent>()
+        // Old sad listening only.
+        events.add(PlayEvent(6L, EventKind.COMPLETE, 200_000L, 200_000L, preReset))
+        // New happy listening after the reset.
+        for (id in 1L..4L) {
+            events.add(PlayEvent(id, EventKind.COMPLETE, 200_000L, 200_000L, resetAt + 1_000L * id))
+        }
+        val mix = SmartPlaylistEngine.generate(
+            tracks = tracks,
+            features = featureMap,
+            events = events,
+            likes = emptyList(),
+            nowMs = now,
+            dateIso = "2026-12-18",
+            size = 10,
+            seed = 22L,
+            moodResetAtMs = resetAt
+        )
+        assertTrue(
+            "new mood should follow post-reset listening, was ${mix.moodLabel}",
+            mix.moodLabel == "Mostly happy & energetic" || mix.moodLabel == "Mostly uplifting"
+        )
+    }
+
+    @Test
+    fun dislikeFromBeforeResetDoesNotBanTheSong() {
+        val tracks = sameSoundLibrary(10)
+        val features = tracks.associate { it.id to features(0.5f, 0.5f) }
+        val disliked = tracks[3]
+        val mix = SmartPlaylistEngine.generate(
+            tracks = tracks,
+            features = features,
+            events = emptyList(),
+            likes = emptyList(),
+            nowMs = now,
+            dateIso = "2026-12-18",
+            size = 10,
+            seed = 3L,
+            dislikes = listOf(MoodDislike(disliked.id, Mood.BALANCED.name, now - 10L * 86_400_000L)),
+            moodResetAtMs = now - 1L * 86_400_000L
+        )
+        assertTrue("a pre-reset dislike must not ban the song", mix.entries.any { it.trackId == disliked.id })
+        assertEquals(10, mix.entries.size)
+    }
+
+    @Test
+    fun heartTapCountGoesUpAndOldLikesCountAsOne() {
+        val oldLike = TemporaryLike(1L, now - 1_000L, Long.MAX_VALUE)
+        assertEquals(1, oldLike.count)
+        val tapped = oldLike.withTap().withTap()
+        assertEquals(3, tapped.count)
+        assertEquals(oldLike.trackId, tapped.trackId)
+        assertTrue(tapped.isLoved)
+        // The engine still treats a counted like like any other like.
+        val tracks = variedLibrary(40)
+        val features = variedFeatures(tracks)
+        val liked = tracks[0]
+        val mix = SmartPlaylistEngine.generate(
+            tracks = tracks,
+            features = features,
+            events = emptyList(),
+            likes = listOf(TemporaryLike(liked.id, now - 1_000L, Long.MAX_VALUE, count = 7)),
+            nowMs = now,
+            dateIso = "2026-12-18",
+            size = 10,
+            seed = 23L
+        )
+        assertTrue(liked.id in mix.entries.map { it.trackId })
+    }
+
+    @Test
     fun mixNeverFillsWithOneArtistEvenInASmallLibrary() {
         val tracks = (1..8).map { i -> track(i.toLong(), "Only Artist", album = "Only Album") }
         val features = tracks.associate { it.id to features(0.5f, 0.5f) }

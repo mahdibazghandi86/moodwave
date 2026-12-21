@@ -169,9 +169,14 @@ data class MoodDislike(
 data class TemporaryLike(
     val trackId: Long,
     val createdAtMs: Long,
-    val expiresAtMs: Long
+    val expiresAtMs: Long,
+    /** How many times the heart was tapped for this song. Old likes count as 1. */
+    val count: Int = 1
 ) {
     val isLoved: Boolean get() = expiresAtMs == Long.MAX_VALUE
+
+    /** One more heart tap: same like, count one higher. */
+    fun withTap(): TemporaryLike = copy(count = count + 1)
 
     fun isActive(nowMs: Long): Boolean = expiresAtMs > nowMs
 
@@ -215,7 +220,9 @@ data class PlaybackSettings(
     /** Equalizer is off by default; the user turns it on from settings. */
     val eqEnabled: Boolean = false,
     /** Accent color key for the theme (see Theme.kt accent colors). */
-    val accent: String = "green"
+    val accent: String = "green",
+    /** When the mood was last reset. 0 means never. Listening before this counts little. */
+    val moodResetAtMs: Long = 0L
 ) {
     val pitchFactor: Float get() = 2.0.pow(pitchSemitones / 12.0).toFloat()
     val isDefault: Boolean

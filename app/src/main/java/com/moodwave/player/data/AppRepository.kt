@@ -119,22 +119,30 @@ class AppRepository(context: Context) {
         return result
     }
 
-    /** Removes the like and returns true when the track is in the favorites list afterwards. */
-    fun toggleLove(trackId: Long, nowMs: Long): Boolean {
-        val loved: Boolean = synchronized(lock) {
+    /**
+     * One heart tap: records one more like for the song and returns the new
+     * count. The heart never toggles off. The engine still sees one active
+     * like per song, exactly like before; only the stored count grows.
+     */
+    fun addLike(trackId: Long, nowMs: Long): Int {
+        val count: Int = synchronized(lock) {
             val existing = likes[trackId]
-            val result = if (existing != null && existing.isLoved && existing.isActive(nowMs)) {
-                likes.remove(trackId)
-                false
+            val updated = if (existing != null && existing.isActive(nowMs)) {
+                existing.withTap()
             } else {
-                likes[trackId] = TemporaryLike(trackId, nowMs, Long.MAX_VALUE)
-                true
+                TemporaryLike(trackId, nowMs, Long.MAX_VALUE)
             }
+            likes[trackId] = updated
             persistLikes()
-            result
+            updated.count
         }
         _signalVersion.value = _signalVersion.value + 1
-        return loved
+        return count
+    }
+
+    /** Stored heart-tap count per song. Old likes without a count are 1. */
+    fun likeCountsSnapshot(): Map<Long, Int> = synchronized(lock) {
+        likes.mapValues { (_, like) -> like.count }
     }
 
     // -------------------------------------------------------------- dislikes
@@ -320,7 +328,7 @@ class AppRepository(context: Context) {
                 val arr = JSONArray(raw)
                 for (i in 0 until arr.length()) {
                     val a = arr.getJSONArray(i)
-                    val like = TemporaryLike(a.getLong(0), a.getLong(1), a.getLong(2))
+                    val like = TemporaryLike(a.getLong(0), a.getLong(1), a.getLong(2), a.optInt(3, 1).coerceAtLeast(1))
                     likes[like.trackId] = like
                 }
             }
@@ -363,7 +371,8 @@ class AppRepository(context: Context) {
                     virtualizer = o.optDouble("virt", 0.0).toFloat(),
                     preset = o.optString("preset", "Flat"),
                     eqEnabled = o.optBoolean("eqOn", false),
-                    accent = o.optString("accent", "green")
+                    accent = o.optString("accent", "green"),
+                    moodResetAtMs = o.optLong("moodResetAtMs", 0L)
                 )
             }
         }
@@ -462,7 +471,7 @@ class AppRepository(context: Context) {
     private fun persistLikes() {
         val arr = JSONArray()
         for (l in likes.values) {
-            arr.put(JSONArray().put(l.trackId).put(l.createdAtMs).put(l.expiresAtMs))
+            arr.put(JSONArray().put(l.trackId).put(l.createdAtMs).put(l.expiresAtMs).put(l.count))
         }
         prefs.edit().putString(KEY_LIKES, arr.toString()).apply()
     }
@@ -479,6 +488,7 @@ class AppRepository(context: Context) {
             .put("preset", s.preset)
             .put("eqOn", s.eqEnabled)
             .put("accent", s.accent)
+            .put("moodResetAtMs", s.moodResetAtMs)
     }
 
     private fun persistSets() {

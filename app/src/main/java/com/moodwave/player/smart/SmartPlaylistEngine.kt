@@ -51,6 +51,8 @@ object SmartPlaylistEngine {
     /** Mood-local dislikes fade slowly, so a song can fit again weeks later. */
     private const val DISLIKE_HALF_LIFE_DAYS = 21.0
     private const val DISLIKE_STRONG_THRESHOLD = 0.20f
+    /** Listening from before a mood reset counts this much in the mood. Taste is untouched. */
+    internal const val PRE_RESET_WEIGHT = 0.15f
 
     private data class Profile(
         val affinity: Map<Long, Float>,
@@ -94,11 +96,12 @@ object SmartPlaylistEngine {
         excludeIds: Set<Long> = emptySet(),
         dislikes: List<MoodDislike> = emptyList(),
         seedTrack: Track? = null,
-        tagOverrides: Map<Long, List<String>> = emptyMap()
+        tagOverrides: Map<Long, List<String>> = emptyMap(),
+        moodResetAtMs: Long = 0L
     ): DailyMix {
         val tracksById = tracks.associateBy { it.id }
         val featureOf: (Track) -> AudioFeatures = { features[it.id] ?: HeuristicFeatures.fromTrack(it) }
-        val profile = buildProfile(tracks, featureOf, events, likes, nowMs, dislikes, tagOverrides)
+        val profile = buildProfile(tracks, featureOf, events, likes, nowMs, dislikes, tagOverrides, moodResetAtMs)
         val selectedIds = HashSet<Long>()
         selectedIds.addAll(excludeIds)
         // Songs disliked in this mood are left out for now; dislikes from other moods only nudge the score.
@@ -291,7 +294,8 @@ object SmartPlaylistEngine {
         count: Int = EXTEND_SIZE,
         excludeIds: Set<Long> = emptySet(),
         dislikes: List<MoodDislike> = emptyList(),
-        tagOverrides: Map<Long, List<String>> = emptyMap()
+        tagOverrides: Map<Long, List<String>> = emptyMap(),
+        moodResetAtMs: Long = 0L
     ): DailyMix {
         val existingIds = current.entries.map { it.trackId }.toSet()
         val extended = generate(
@@ -306,7 +310,8 @@ object SmartPlaylistEngine {
             existing = current.entries,
             excludeIds = existingIds + excludeIds,
             dislikes = dislikes,
-            tagOverrides = tagOverrides
+            tagOverrides = tagOverrides,
+            moodResetAtMs = moodResetAtMs
         )
         return current.copy(
             entries = extended.entries,
@@ -416,7 +421,8 @@ object SmartPlaylistEngine {
         likes: List<TemporaryLike>,
         nowMs: Long,
         dislikes: List<MoodDislike> = emptyList(),
-        tagOverrides: Map<Long, List<String>> = emptyMap()
+        tagOverrides: Map<Long, List<String>> = emptyMap(),
+        moodResetAtMs: Long = 0L
     ): Profile {
         val affinity = HashMap<Long, Float>()
         val lastEventKind = HashMap<Long, EventKind>()
@@ -429,6 +435,10 @@ object SmartPlaylistEngine {
         val tracksById = tracks.associateBy { it.id }
         val currentDaypart = daypartOf(nowMs)
         val daypartWeights = HashMap<Long, Float>()
+        // Mood-only weights: listening from before a reset counts 0.15x here.
+        // The taste affinity above keeps full weight; reset only clears mood.
+        val moodWeights = HashMap<Long, Float>()
+        var postResetMoodWeight = 0f
 
         for (event in events) {
             val ageDays = ((nowMs - event.timestampMs).coerceAtLeast(0L)) / DAY_MS
@@ -453,6 +463,12 @@ object SmartPlaylistEngine {
             }
             if (delta > 0f && daypartOf(event.timestampMs) == currentDaypart) {
                 daypartWeights[event.trackId] = (daypartWeights[event.trackId] ?: 0f) + delta
+            }
+            if (delta > 0f) {
+                val beforeReset = moodResetAtMs > 0L && event.timestampMs < moodResetAtMs
+                val moodScale = if (beforeReset) PRE_RESET_WEIGHT else 1f
+                moodWeights[event.trackId] = (moodWeights[event.trackId] ?: 0f) + delta * moodScale
+                if (!beforeReset) postResetMoodWeight += delta
             }
             if (event.kind == EventKind.PLAY) {
                 playCount.merge(event.trackId, 1, Int::plus)
@@ -526,13 +542,36 @@ object SmartPlaylistEngine {
 
         var baseValence = centroid[0]
         var baseEnergy = centroid[1]
-        if (likedCentroid != null) {
-            baseValence = 0.70f * baseValence + 0.30f * likedCentroid[0]
-            baseEnergy = 0.70f * baseEnergy + 0.30f * likedCentroid[1]
-        }
-        if (daypartCentroid != null) {
-            baseValence = 0.75f * baseValence + 0.25f * daypartCentroid[0]
-            baseEnergy = 0.75f * baseEnergy + 0.25f * daypartCentroid[1]
+        if (moodResetAtMs > 0L) {
+            // After a reset the mood starts neutral (about 0.5 / 0.5) and only
+            // listening after the reset shapes it. Likes, tags and long-term
+            // taste above are untouched.
+            val moodTracks = tracks.filter { (moodWeights[it.id] ?: 0f) > 0f }
+            val neutral = floatArrayOf(0.5f, 0.5f, 0.55f, 0.5f, 0.25f, 0.5f)
+            if (moodTracks.isEmpty() || postResetMoodWeight <= 0f) {
+                // No listening after the reset yet: mood is exactly neutral.
+                baseValence = neutral[0]
+                baseEnergy = neutral[1]
+            } else {
+                val weighted = weightedAverageVector(
+                    moodTracks.map { featureOf(it) to (moodWeights[it.id] ?: 0f) * confidenceWeight(featureOf(it)) }
+                )
+                val totalMoodWeight = moodTracks.sumOf { (moodWeights[it.id] ?: 0f).toDouble() }.toFloat()
+                // Little listening yet -> stay close to neutral.
+                val neutralShare = 1f / (1f + totalMoodWeight)
+                val moodCentroid = blendVectors(weighted, neutral, 1f - neutralShare)
+                baseValence = moodCentroid[0]
+                baseEnergy = moodCentroid[1]
+            }
+        } else {
+            if (likedCentroid != null) {
+                baseValence = 0.70f * baseValence + 0.30f * likedCentroid[0]
+                baseEnergy = 0.70f * baseEnergy + 0.30f * likedCentroid[1]
+            }
+            if (daypartCentroid != null) {
+                baseValence = 0.75f * baseValence + 0.25f * daypartCentroid[0]
+                baseEnergy = 0.75f * baseEnergy + 0.25f * daypartCentroid[1]
+            }
         }
         baseValence = baseValence.coerceIn(0.05f, 0.95f)
         baseEnergy = baseEnergy.coerceIn(0.05f, 0.95f)
@@ -541,7 +580,9 @@ object SmartPlaylistEngine {
         val moodContext = Moods.of(AudioFeatures.DEFAULT.copy(valence = baseValence, energy = baseEnergy))
         val strongDislikedIds = HashSet<Long>()
         for (d in dislikes) {
-            val weight = dislikeWeight(d.timestampMs, nowMs)
+            // Dislikes from before a reset count little in the new mood; the song stays.
+            val resetScale = if (moodResetAtMs > 0L && d.timestampMs < moodResetAtMs) PRE_RESET_WEIGHT else 1f
+            val weight = dislikeWeight(d.timestampMs, nowMs) * resetScale
             if (weight < 0.03f) continue
             if (d.matches(moodContext.group) && weight >= DISLIKE_STRONG_THRESHOLD) {
                 strongDislikedIds.add(d.trackId)
