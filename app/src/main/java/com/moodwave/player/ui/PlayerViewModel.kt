@@ -442,6 +442,28 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
+     * Batch edit for many songs at once: set one artist name for all of them
+     * and/or add one tag to all of them. Blank fields change nothing. The new
+     * values show in the library, queue, player and mini player right away,
+     * and the smart mix is rebuilt.
+     */
+    fun saveBatchEdit(ids: Set<Long>, artistText: String, tagText: String) {
+        if (ids.isEmpty()) return
+        val artist = artistText.trim().takeIf { it.isNotBlank() }
+        val tag = Track.normalizeTags(tagText).firstOrNull()
+        if (artist == null && tag == null) return
+        val selected = rawTracks.filter { it.id in ids }
+        if (selected.isEmpty()) return
+        repo.applyBatchEdit(selected, artist, tag)
+        rawTracks = presentTracks(rawTracks)
+        applyFolderFilter()
+        for (updated in rawTracks) {
+            if (updated.id in ids) playback.updateTrack(updated)
+        }
+        regenerateMix(updateLiveQueue = true)
+    }
+
+    /**
      * Removes songs from the app library. The audio files stay on the phone and
      * the mix is rebuilt without them. If a deleted song was playing, playback
      * moves to the next song in the queue.

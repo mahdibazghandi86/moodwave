@@ -65,6 +65,7 @@ fun LibraryScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
     val selecting = selectedIds.isNotEmpty()
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var editTrackId by remember { mutableStateOf<Long?>(null) }
+    var showBatchEdit by remember { mutableStateOf(false) }
     BackHandler(enabled = selecting) { selectedIds = emptySet() }
     // Newest songs first.
     val newestFirst: List<Track> = remember(tracks) {
@@ -202,8 +203,10 @@ fun LibraryScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedButton(
-                    onClick = { editTrackId = selectedIds.single() },
-                    enabled = selectedIds.size == 1,
+                    onClick = {
+                        if (selectedIds.size == 1) editTrackId = selectedIds.single() else showBatchEdit = true
+                    },
+                    enabled = selectedIds.isNotEmpty(),
                     shape = RoundedCornerShape(50),
                     border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
                     colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
@@ -266,6 +269,15 @@ fun LibraryScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
             viewModel = viewModel,
             track = editTrack,
             onDismiss = { editTrackId = null }
+        )
+    }
+
+    if (showBatchEdit && selectedIds.size > 1) {
+        BatchEditSheet(
+            viewModel = viewModel,
+            selectedIds = selectedIds,
+            onDismiss = { showBatchEdit = false },
+            onSaved = { selectedIds = emptySet() }
         )
     }
 }

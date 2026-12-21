@@ -111,6 +111,57 @@ class TrackEditDeleteTest {
     }
 
     @Test
+    fun batchEditChangesArtistForEverySong() {
+        val edits = listOf(track(40), track(41), track(42)).map {
+            TrackEdit(trackId = it.id, title = it.title, artist = it.artist, tags = listOf("Old"))
+        }
+        val merged = edits.map { it.mergedBatch(artist = "New Artist", tag = null) }
+        assertTrue(merged.all { it.artist == "New Artist" })
+        // Old tags stay when only the artist changes.
+        assertTrue(merged.all { it.tags == listOf("Old") })
+        assertTrue(merged.all { it.title == "Old Title" })
+    }
+
+    @Test
+    fun batchEditAddsTagAndKeepsOldTags() {
+        val existing = TrackEdit(
+            trackId = 50, title = "T", artist = "A",
+            coverPath = "/covers/50.jpg", tags = listOf("Pop")
+        )
+        val merged = existing.mergedBatch(artist = null, tag = "rap")
+        assertEquals(listOf("Pop", "Rap"), merged.tags)
+        // Artist untouched when the field is blank.
+        assertEquals("A", merged.artist)
+        // Cover and title untouched.
+        assertEquals("/covers/50.jpg", merged.coverPath)
+        assertEquals("T", merged.title)
+        // Adding the same tag again does not duplicate it.
+        val again = merged.mergedBatch(artist = null, tag = "Pop")
+        assertEquals(listOf("Pop", "Rap"), again.tags)
+    }
+
+    @Test
+    fun batchEditWithEmptyFieldsChangesNothing() {
+        val existing = TrackEdit(
+            trackId = 60, title = "T", artist = "A",
+            coverPath = "/covers/60.jpg", tags = listOf("Pop")
+        )
+        assertEquals(existing, existing.mergedBatch(artist = null, tag = null))
+        assertEquals(existing, existing.mergedBatch(artist = "  ", tag = ""))
+    }
+
+    @Test
+    fun batchEditOnlyArtistKeepsTagsAndOnlyTagKeepsArtist() {
+        val existing = TrackEdit(trackId = 70, title = "T", artist = "Old", tags = listOf("Pop"))
+        val artistOnly = existing.mergedBatch(artist = "New", tag = null)
+        assertEquals("New", artistOnly.artist)
+        assertEquals(listOf("Pop"), artistOnly.tags)
+        val tagOnly = existing.mergedBatch(artist = null, tag = "Jazz")
+        assertEquals("Old", tagOnly.artist)
+        assertEquals(listOf("Pop", "Jazz"), tagOnly.tags)
+    }
+
+    @Test
     fun deleteListWithoutMatchesKeepsEverything() {
         val songs = listOf(track(30), track(31))
         assertEquals(songs, filterDeleted(songs, emptyList()))

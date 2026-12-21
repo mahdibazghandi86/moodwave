@@ -70,7 +70,19 @@ data class TrackEdit(
     /** Absolute path of the cover copy inside the app folder. Blank means none. */
     val coverPath: String = "",
     val tags: List<String> = emptyList()
-)
+) {
+    /**
+     * Batch edit merge: only the fields the user filled change. A blank artist
+     * keeps the old artist; a blank tag keeps the old tags. A new tag is added
+     * to the old ones. Title and cover are always kept.
+     */
+    fun mergedBatch(artist: String?, tag: String?): TrackEdit {
+        val newArtist = artist?.trim()?.takeIf { it.isNotBlank() } ?: this.artist
+        val cleanTag = tag?.let { Track.normalizeTags(it).firstOrNull() }
+        val newTags = if (cleanTag == null) tags else (tags + cleanTag).distinct()
+        return copy(artist = newArtist, tags = newTags)
+    }
+}
 
 /**
  * Applies a display override to a song. Title and artist come from the edit;

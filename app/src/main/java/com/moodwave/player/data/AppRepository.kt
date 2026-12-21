@@ -284,6 +284,35 @@ class AppRepository(context: Context) {
         _signalVersion.value = _signalVersion.value + 1
     }
 
+    /**
+     * Batch edit for many songs in the same override table as single edits.
+     * Only filled fields change; songs with an old override keep their other
+     * values (title, cover, old tags). A null or blank field changes nothing.
+     */
+    fun applyBatchEdit(tracks: List<Track>, artist: String?, tag: String?) {
+        if (tracks.isEmpty()) return
+        if (artist.isNullOrBlank() && tag.isNullOrBlank()) return
+        synchronized(lock) {
+            for (track in tracks) {
+                val base = editMap[track.id]
+                    ?: TrackEdit(
+                        trackId = track.id,
+                        title = track.title,
+                        artist = track.artist,
+                        tags = tagMap[track.id].orEmpty()
+                    )
+                val merged = base.mergedBatch(artist, tag)
+                editMap[track.id] = merged
+                if (merged.tags.isEmpty()) tagMap.remove(track.id) else tagMap[track.id] = merged.tags
+            }
+            persistEdits()
+            persistTags()
+        }
+        _trackEdits.value = synchronized(lock) { HashMap(editMap) }
+        _trackTags.value = synchronized(lock) { HashMap(tagMap) }
+        _signalVersion.value = _signalVersion.value + 1
+    }
+
     // ----------------------------------------------------- deleted songs
 
     fun deletedSnapshot(): List<DeletedSong> = synchronized(lock) { deletedMap.values.toList() }
