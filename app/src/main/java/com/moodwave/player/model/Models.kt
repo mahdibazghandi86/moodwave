@@ -37,7 +37,11 @@ data class Track(
     val folder: String = "",
     /** Real file path when the scanner knows it. Used to keep deleted songs deleted. */
     val filePath: String = "",
-    val fileSize: Long = 0L
+    val fileSize: Long = 0L,
+    /** Raw title from the file before site-name cleanup. Blank means same as [title]. */
+    val originalTitle: String = "",
+    /** Raw artist from the file before site-name cleanup. Blank means same as [artist]. */
+    val originalArtist: String = ""
 ) {
     val key: String get() = id.toString()
     val artistKey: String get() = artist.trim().lowercase().ifBlank { "unknown artist" }
@@ -117,6 +121,86 @@ fun isDeletedSong(track: Track, deleted: Collection<DeletedSong>): Boolean =
 /** Keeps only songs that are not on the deleted list. */
 fun filterDeleted(tracks: List<Track>, deleted: Collection<DeletedSong>): List<Track> =
     if (deleted.isEmpty()) tracks else tracks.filterNot { isDeletedSong(it, deleted) }
+
+/**
+ * Removes download-site junk from song titles and artist names, for example
+ * "New Song - www.example.com" or "دانلود آهنگ غمگین - site.ir".
+ *
+ * Only things that look like a website address or a download prefix are
+ * removed. Real words of the title stay untouched. When nothing is left,
+ * the caller keeps the original name.
+ */
+object TrackNameCleaner {
+    /**
+     * Common Persian and English download-site names. Add new sites here;
+     * they are removed as whole words from titles and artist names.
+     */
+    val siteWords: List<String> = listOf(
+        "musicfa", "melodyfa", "ahangfa", "taranehfa", "sevilmusic", "nex1music",
+        "behmusic", "rozmusic", "irmp3", "mp3ir", "nicmusic", "topmusic",
+        "موزیکفا", "ملودیفا", "آهنگفا", "ترانهفا", "سویل موزیک", "نیک موزیک",
+        "به موزیک", "رز موزیک"
+    )
+
+    private val tlds = listOf(
+        "com", "ir", "net", "org", "io", "info", "biz", "me", "co", "tv", "xyz",
+        "top", "online", "site", "shop", "app", "link", "click", "one", "ru", "de",
+        "fr", "us", "uk", "in", "cn", "tr", "az", "se", "nl", "es", "it", "ca",
+        "au", "ch", "at", "be", "pl", "gr", "pt", "cz", "hu", "no", "fi", "dk",
+        "ie", "nz", "za", "ae", "sa", "il", "pk", "bd", "id", "my", "th", "vn",
+        "ph", "kr", "jp", "tw", "hk", "sg", "ar", "cl", "mx", "pe", "edu", "gov",
+        "mil", "int", "pro", "name", "mobi", "tel", "asia", "eu", "su", "la", "cc",
+        "pw", "space", "host", "press", "fun", "icu", "cyou", "quest", "day"
+    )
+
+    private val bracketSite = Regex("""[\(\[]\s*(?:https?://|www\.)[^\\)\]]*[\)\]]""", RegexOption.IGNORE_CASE)
+    private val urlPattern = Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
+    private val domainPattern = Regex(
+        """\b(?:www\.)?[A-Za-z0-9][A-Za-z0-9-]*\.(?:${tlds.joinToString("|")})\b(?:/\S*)?""",
+        RegexOption.IGNORE_CASE
+    )
+    private val separators = Regex("""[-_|:]+""")
+    private val spaces = Regex("""\s+""")
+    private val quality = Regex("""\b(?:320|256|192|128|64)\b""")
+
+    private fun wordRegex(word: String): Regex =
+        Regex(
+            """(?<![\p{L}\p{N}])${Regex.escape(word)}(?![\p{L}\p{N}])""",
+            RegexOption.IGNORE_CASE
+        )
+
+    private fun endsRegex(phrase: String): Regex {
+        val escaped = Regex.escape(phrase)
+        val sep = """(?:\s*[-_|:|]*\s*)"""
+        return Regex(
+            """^${sep}${escaped}${sep}$|^${escaped}${sep}|${sep}${escaped}$""",
+            RegexOption.IGNORE_CASE
+        )
+    }
+
+    fun clean(raw: String): String {
+        var s = raw.trim()
+        if (s.isEmpty()) return ""
+        // (www.site.com) style leftovers first, then plain links and domains.
+        s = bracketSite.replace(s, " ")
+        s = urlPattern.replace(s, " ")
+        s = domainPattern.replace(s, " ")
+        // Download phrases are removed only at the ends of the name.
+        s = endsRegex("دانلود آهنگ جدید").replace(s, " ")
+        s = endsRegex("دانلود آهنگ").replace(s, " ")
+        s = endsRegex("آهنگ جدید").replace(s, " ")
+        // Download words and known site names, as whole words.
+        for (word in listOf("download", "دانلود", "سایت", "site", "mp3", "kbps") + siteWords) {
+            s = wordRegex(word).replace(s, " ")
+        }
+        s = quality.replace(s, " ")
+        // Extra separators and repeated spaces go away; ends are trimmed.
+        s = separators.replace(s, " ")
+        s = spaces.replace(s, " ").trim().trim('-', '_', '|', ':', ' ')
+        // Nothing left: the caller falls back to the original name.
+        return s.ifBlank { raw.trim() }
+    }
+}
 
 data class AudioFeatures(
     val energy: Float,

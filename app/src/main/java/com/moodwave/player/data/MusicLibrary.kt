@@ -10,6 +10,7 @@ import android.os.Build
 import android.provider.MediaStore
 import androidx.core.content.ContextCompat
 import com.moodwave.player.model.Track
+import com.moodwave.player.model.TrackNameCleaner
 
 object MusicLibrary {
     fun hasAudioPermission(context: Context): Boolean {
@@ -115,8 +116,10 @@ object MusicLibrary {
 
             while (c.moveToNext()) {
                 val id = c.getLong(idCol)
-                val title = c.getString(titleCol)?.trim().orEmpty().ifBlank { "Unknown title" }
-                val artist = cleanName(c.getString(artistCol), "Unknown artist")
+                val rawTitle = c.getString(titleCol)?.trim().orEmpty().ifBlank { "Unknown title" }
+                val title = TrackNameCleaner.clean(rawTitle).ifBlank { rawTitle }
+                val rawArtist = cleanName(c.getString(artistCol), "Unknown artist")
+                val artist = TrackNameCleaner.clean(rawArtist).ifBlank { rawArtist }
                 val album = cleanName(c.getString(albumCol), "Unknown album")
                 val albumId = c.getLong(albumIdCol)
                 val duration = c.getLong(durationCol)
@@ -160,7 +163,10 @@ object MusicLibrary {
                         mimeType = mime,
                         folder = folder,
                         filePath = filePath,
-                        fileSize = fileSize
+                        fileSize = fileSize,
+                        // Original names stay available; the cleaned ones are shown.
+                        originalTitle = if (title != rawTitle) rawTitle else "",
+                        originalArtist = if (artist != rawArtist) rawArtist else ""
                     )
                 )
             }
