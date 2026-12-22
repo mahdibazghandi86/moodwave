@@ -30,7 +30,8 @@ data class AnalysisStatus(
  */
 class AudioAnalyzer(context: Context, private val repo: AppRepository) {
     private val appContext = context.applicationContext
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    // Decoding is blocking codec and file work, so it runs on the IO pool.
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val channel = Channel<Long>(Channel.UNLIMITED)
     private val pending = ConcurrentHashMap<Long, Track>()
     /** Songs queued right now. Cleared when done, so a later scan can retry. */

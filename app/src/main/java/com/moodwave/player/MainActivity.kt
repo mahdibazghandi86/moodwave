@@ -73,16 +73,22 @@ private fun MoodwaveRoot(viewModel: PlayerViewModel = viewModel()) {
     } else {
         Manifest.permission.READ_EXTERNAL_STORAGE
     }
+    val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     val audioLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         viewModel.onPermissionResult(granted)
+        // Ask for notifications only after the music dialog closes. Two permission
+        // dialogs at the same time are dropped on some Android 13+ phones.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
-    val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     LaunchedEffect(Unit) {
-        if (!hasPermission) audioLauncher.launch(audioPermission)
-        // Android 13+ needs this permission to show the playback notification.
-        // Without it music still plays; only the notification is hidden.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        if (!hasPermission) {
+            audioLauncher.launch(audioPermission)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            // Android 13+ needs this permission to show the playback notification.
+            // Without it music still plays; only the notification is hidden.
             notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }

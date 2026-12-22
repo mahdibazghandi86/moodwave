@@ -431,11 +431,8 @@ object AudioFeatureExtractor {
  */
 object HeuristicFeatures {
     private fun matchesAny(text: String, words: List<String>): Boolean = words.any { word ->
-        if (word.all { it.code < 128 }) {
-            Regex("(?<![a-z])" + Regex.escape(word) + "(?![a-z])").containsMatchIn(text)
-        } else {
-            text.contains(word)
-        }
+        val regex = wordRegexes[word]
+        if (regex != null) regex.containsMatchIn(text) else text.contains(word)
     }
 
     private val sadWords = listOf(
@@ -463,6 +460,12 @@ object HeuristicFeatures {
         "dream", "آرام", "آرامش", "لالایی", "باران", "رویا", "پیانو", "بی‌کلام", "بی کلام",
         "مدیتیشن", "خواب", "نفس"
     )
+
+    /** Compiled once for all songs, so a big library does not recompile regexes per song. */
+    private val wordRegexes: Map<String, Regex> =
+        (sadWords + happyWords + energeticWords + calmWords)
+            .filter { word -> word.all { it.code < 128 } }
+            .associateWith { word -> Regex("(?<![a-z])" + Regex.escape(word) + "(?![a-z])") }
 
     fun fromTrack(track: Track): AudioFeatures {
         val title = track.title.lowercase()

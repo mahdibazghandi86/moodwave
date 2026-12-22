@@ -169,6 +169,10 @@ object TrackNameCleaner {
             RegexOption.IGNORE_CASE
         )
 
+    /** Compiled once; titles and artists of every scanned song use these. */
+    private val wordPatterns: List<Regex> =
+        (listOf("download", "دانلود", "سایت", "site", "mp3", "kbps") + siteWords).map { wordRegex(it) }
+
     private fun endsRegex(phrase: String): Regex {
         val escaped = Regex.escape(phrase)
         val sep = """(?:\s*[-_|:|]*\s*)"""
@@ -190,8 +194,8 @@ object TrackNameCleaner {
         s = endsRegex("دانلود آهنگ").replace(s, " ")
         s = endsRegex("آهنگ جدید").replace(s, " ")
         // Download words and known site names, as whole words.
-        for (word in listOf("download", "دانلود", "سایت", "site", "mp3", "kbps") + siteWords) {
-            s = wordRegex(word).replace(s, " ")
+        for (pattern in wordPatterns) {
+            s = pattern.replace(s, " ")
         }
         s = quality.replace(s, " ")
         // Extra separators and repeated spaces go away; ends are trimmed.

@@ -56,8 +56,15 @@ object MusicLibrary {
         }
 
         val selection = buildString {
-            append(MediaStore.Audio.Media.IS_MUSIC).append(" != 0 AND ")
-            append(MediaStore.Audio.Media.DURATION).append(" >= ?")
+            // MediaStore marks many real songs in download or messenger folders as IS_MUSIC = 0.
+            // Keep them; only drop system sounds and spoken audio.
+            append("(").append(MediaStore.Audio.Media.IS_MUSIC).append(" != 0 OR (")
+            append(MediaStore.Audio.Media.IS_RINGTONE).append(" = 0 AND ")
+            append(MediaStore.Audio.Media.IS_NOTIFICATION).append(" = 0 AND ")
+            append(MediaStore.Audio.Media.IS_ALARM).append(" = 0 AND ")
+            append(MediaStore.Audio.Media.IS_PODCAST).append(" = 0 AND ")
+            append(MediaStore.Audio.Media.IS_AUDIOBOOK).append(" = 0))")
+            append(" AND ").append(MediaStore.Audio.Media.DURATION).append(" >= ?")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 append(" AND ").append(MediaStore.Audio.Media.IS_PENDING).append(" = 0")
             }
@@ -91,17 +98,19 @@ object MusicLibrary {
 
         val tracks = ArrayList<Track>()
         cursor.use { c ->
-            val idCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
-            val titleCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
-            val artistCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
-            val albumCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
-            val albumIdCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
-            val durationCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
-            val trackCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.TRACK)
-            val yearCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.YEAR)
-            val addedCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
-            val modifiedCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_MODIFIED)
-            val mimeCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE)
+            // Do not throw when a vendor MediaStore omits a column; fall back to defaults.
+            val idCol = c.getColumnIndex(MediaStore.Audio.Media._ID)
+            val titleCol = c.getColumnIndex(MediaStore.Audio.Media.TITLE)
+            val artistCol = c.getColumnIndex(MediaStore.Audio.Media.ARTIST)
+            val albumCol = c.getColumnIndex(MediaStore.Audio.Media.ALBUM)
+            val albumIdCol = c.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID)
+            val durationCol = c.getColumnIndex(MediaStore.Audio.Media.DURATION)
+            val trackCol = c.getColumnIndex(MediaStore.Audio.Media.TRACK)
+            val yearCol = c.getColumnIndex(MediaStore.Audio.Media.YEAR)
+            val addedCol = c.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
+            val modifiedCol = c.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
+            val mimeCol = c.getColumnIndex(MediaStore.Audio.Media.MIME_TYPE)
+            if (idCol < 0) return@use
             val sizeCol = c.getColumnIndex(MediaStore.Audio.Media.SIZE)
             val nameCol = c.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
             val dataCol = c.getColumnIndex(MediaStore.Audio.Media.DATA)
@@ -116,19 +125,19 @@ object MusicLibrary {
 
             while (c.moveToNext()) {
                 val id = c.getLong(idCol)
-                val rawTitle = c.getString(titleCol)?.trim().orEmpty().ifBlank { "Unknown title" }
+                val rawTitle = colString(c, titleCol)?.trim().orEmpty().ifBlank { "Unknown title" }
                 val title = TrackNameCleaner.clean(rawTitle).ifBlank { rawTitle }
-                val rawArtist = cleanName(c.getString(artistCol), "Unknown artist")
+                val rawArtist = cleanName(colString(c, artistCol), "Unknown artist")
                 val artist = TrackNameCleaner.clean(rawArtist).ifBlank { rawArtist }
-                val album = cleanName(c.getString(albumCol), "Unknown album")
-                val albumId = c.getLong(albumIdCol)
-                val duration = c.getLong(durationCol)
+                val album = cleanName(colString(c, albumCol), "Unknown album")
+                val albumId = colLong(c, albumIdCol)
+                val duration = colLong(c, durationCol)
                 if (duration < 10_000L) continue
-                val trackNumber = c.getInt(trackCol)
-                val year = c.getInt(yearCol)
-                val dateAdded = c.getLong(addedCol)
-                val dateModified = c.getLong(modifiedCol)
-                val mime = c.getString(mimeCol).orEmpty()
+                val trackNumber = colLong(c, trackCol).toInt()
+                val year = colLong(c, yearCol).toInt()
+                val dateAdded = colLong(c, addedCol)
+                val dateModified = colLong(c, modifiedCol)
+                val mime = colString(c, mimeCol).orEmpty()
                 val fileSize = if (sizeCol >= 0) c.getLong(sizeCol) else 0L
                 val filePath = (if (dataCol >= 0) c.getString(dataCol).orEmpty() else "").ifBlank {
                     // Scoped storage: build the path from folder + file name.
@@ -173,6 +182,10 @@ object MusicLibrary {
         }
         return tracks.sortedWith(compareBy<Track> { it.title.lowercase() }.thenBy { it.artist.lowercase() })
     }
+
+    private fun colString(c: Cursor, col: Int): String? = if (col >= 0) c.getString(col) else null
+
+    private fun colLong(c: Cursor, col: Int): Long = if (col >= 0) c.getLong(col) else 0L
 
     private fun folderOf(c: Cursor, col: Int): String {
         if (col < 0) return "Other"

@@ -90,8 +90,11 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             repo.featureVersion.collectLatest {
                 delay(2500)
-                features.value = repo.featuresSnapshot()
-                if (mix.value != null) regenerateMix()
+                // Building the mix scans every song; keep it off the main thread.
+                withContext(Dispatchers.Default) {
+                    features.value = repo.featuresSnapshot()
+                    if (mix.value != null) regenerateMix()
+                }
             }
         }
         if (hasPermission.value) refresh()
@@ -115,20 +118,24 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             loading.value = true
             try {
                 val scanned = withContext(Dispatchers.IO) { MusicLibrary.loadTracks(app) }
-                // Deleted songs never come back, edited songs show edited values.
-                rawTracks = presentTracks(scanned)
-                applyFolderFilter()
-                // Every song gets heuristic features immediately so the mix can be built fast.
-                val current = repo.featuresSnapshot()
-                val missing = rawTracks.filter { it.id !in current }
-                if (missing.isNotEmpty()) {
-                    repo.putFeatures(missing.associate { it.id to HeuristicFeatures.fromTrack(it) }, persist = true)
+                // Post-processing and mix building over the whole library are heavy;
+                // on a large library doing them on the main thread freezes the screen.
+                withContext(Dispatchers.Default) {
+                    // Deleted songs never come back, edited songs show edited values.
+                    rawTracks = presentTracks(scanned)
+                    applyFolderFilter()
+                    // Every song gets heuristic features immediately so the mix can be built fast.
+                    val current = repo.featuresSnapshot()
+                    val missing = rawTracks.filter { it.id !in current }
+                    if (missing.isNotEmpty()) {
+                        repo.putFeatures(missing.associate { it.id to HeuristicFeatures.fromTrack(it) }, persist = true)
+                    }
+                    val toAnalyze = rawTracks.filter { repo.featureOf(it.id)?.analyzed != true }
+                    analyzer.enqueue(toAnalyze)
+                    features.value = repo.featuresSnapshot()
+                    ensureMix(recreate = false)
                 }
-                val toAnalyze = rawTracks.filter { repo.featureOf(it.id)?.analyzed != true }
-                analyzer.enqueue(toAnalyze)
-                features.value = repo.featuresSnapshot()
                 refreshLikes()
-                ensureMix(recreate = false)
             } finally {
                 loading.value = false
                 refreshing = false
