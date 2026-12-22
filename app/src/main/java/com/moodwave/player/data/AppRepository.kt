@@ -40,6 +40,8 @@ class AppRepository(context: Context) {
     /** Songs removed from the app library. Files stay on the phone. */
     private val deletedMap = HashMap<Long, DeletedSong>()
     private var savedMix: DailyMix? = null
+    /** Library track ids the saved mix was built for; a library change rebuilds the mix. */
+    private var mixLibraryIds: Set<Long>? = null
 
     private val _dislikes = MutableStateFlow<Map<Long, MoodDislike>>(emptyMap())
     val dislikes: StateFlow<Map<Long, MoodDislike>> = _dislikes
@@ -401,6 +403,15 @@ class AppRepository(context: Context) {
         }
     }
 
+    fun loadMixLibraryIds(): Set<Long>? = synchronized(lock) { mixLibraryIds }
+
+    fun saveMixLibraryIds(ids: Set<Long>) {
+        synchronized(lock) {
+            mixLibraryIds = ids
+            prefs.edit().putString(KEY_MIX_TRACKS, ids.joinToString(",")).apply()
+        }
+    }
+
     // -------------------------------------------------------------- settings
 
     fun updateSettings(value: PlaybackSettings) {
@@ -484,6 +495,11 @@ class AppRepository(context: Context) {
         runCatching {
             prefs.getString(KEY_MIX, null)?.let { raw ->
                 savedMix = mixFromJson(JSONObject(raw))
+            }
+        }
+        runCatching {
+            prefs.getString(KEY_MIX_TRACKS, null)?.let { raw ->
+                mixLibraryIds = raw.split(",").mapNotNull { it.trim().toLongOrNull() }.toSet()
             }
         }
         var loadedMoodDislikes = false
@@ -772,6 +788,7 @@ class AppRepository(context: Context) {
         private const val KEY_LIKES = "temp_likes_v1"
         private const val KEY_FEATURES = "audio_features_v1"
         private const val KEY_MIX = "daily_mix_v1"
+        private const val KEY_MIX_TRACKS = "mix_library_ids_v1"
         private const val KEY_SETTINGS = "playback_settings_v1"
         private const val KEY_SETS = "sets_v1"
         private const val KEY_LYRICS = "lyrics_v1"

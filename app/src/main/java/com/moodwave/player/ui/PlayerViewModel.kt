@@ -133,8 +133,9 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                     val toAnalyze = rawTracks.filter { repo.featureOf(it.id)?.analyzed != true }
                     analyzer.enqueue(toAnalyze)
                     features.value = repo.featuresSnapshot()
-                    ensureMix(recreate = false)
                 }
+                // On the main thread: a playing smart mix can swap its coming songs.
+                ensureMix(recreate = false)
                 refreshLikes()
             } finally {
                 loading.value = false
@@ -149,10 +150,12 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         val today = today()
         val existing = mix.value
         if (!recreate && existing != null && existing.dateIso == today) {
+            // Keep today's mix only when the library is the same as when it was built.
+            // A new or removed song must show up in the smart playlist right away.
             val ids = all.map { it.id }.toSet()
-            if (existing.entries.any { it.trackId in ids }) return
+            if (repo.loadMixLibraryIds() == ids) return
         }
-        regenerateMix()
+        regenerateMix(updateLiveQueue = isSmartQueue())
     }
 
     /** Features with the user's manual mood fixes applied. */
@@ -241,6 +244,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             moodResetAtMs = repo.settings.value.moodResetAtMs
         )
         repo.saveMix(generated)
+        repo.saveMixLibraryIds(all.map { it.id }.toSet())
         mix.value = generated
         if (updateLiveQueue && smartQueueState.value) {
             val current = playback.currentTrack.value ?: return
@@ -270,6 +274,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         val newEntries = extended.entries.drop(current.entries.size)
         if (newEntries.isEmpty()) return emptyList()
         repo.saveMix(extended)
+        repo.saveMixLibraryIds(all.map { it.id }.toSet())
         mix.value = extended
         val byId = all.associateBy { it.id }
         return newEntries.mapNotNull { byId[it.trackId] }
@@ -413,7 +418,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     fun addLike(trackId: Long) {
         repo.addLike(trackId, System.currentTimeMillis())
         refreshLikes()
-        regenerateMix(updateLiveQueue = true)
+        // Do not keep a stale song anchor: a like must reshape the whole mix right away.
+        regenerateMix(updateLiveQueue = true, keepSeed = false)
     }
 
     /**
@@ -431,14 +437,14 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     fun setMoodOverride(trackId: Long, mood: Mood?) {
         repo.setMoodOverride(trackId, mood?.name)
         features.value = repo.featuresSnapshot()
-        regenerateMix(updateLiveQueue = true)
+        regenerateMix(updateLiveQueue = true, keepSeed = false)
     }
 
     /** Replaces the custom tags of a song; tags are separated by commas or semicolons. */
     fun setTrackTags(trackId: Long, rawTags: String) {
         repo.setTrackTags(trackId, Track.normalizeTags(rawTags))
         if (currentTrack.value?.id == trackId) features.value = repo.featuresSnapshot()
-        regenerateMix(updateLiveQueue = true)
+        regenerateMix(updateLiveQueue = true, keepSeed = false)
     }
 
     /** All tags of a song: genre tags, the mood label and custom tags (for example Balanced, Rap). */
@@ -460,7 +466,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             applyFolderFilter()
             playback.updateTrack(updated)
         }
-        regenerateMix(updateLiveQueue = true)
+        regenerateMix(updateLiveQueue = true, keepSeed = false)
     }
 
     /**
@@ -482,7 +488,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         for (updated in rawTracks) {
             if (updated.id in ids) playback.updateTrack(updated)
         }
-        regenerateMix(updateLiveQueue = true)
+        regenerateMix(updateLiveQueue = true, keepSeed = false)
     }
 
     /**
@@ -517,7 +523,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         if (!isSmartQueue()) return
         repo.toggleLike(trackId, System.currentTimeMillis(), temporary = true)
         refreshLikes()
-        regenerateMix(updateLiveQueue = true)
+        regenerateMix(updateLiveQueue = true, keepSeed = false)
     }
 
     /**
@@ -542,7 +548,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         refreshLikes()
-        regenerateMix(updateLiveQueue = true)
+        regenerateMix(updateLiveQueue = true, keepSeed = false)
     }
 
     private fun currentMoodForDislikes(): Mood {

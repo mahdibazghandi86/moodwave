@@ -553,6 +553,42 @@ class SmartPlaylistEngineTest {
     }
 
     @Test
+    fun likeOfTheSeedSongChangesTheMixWhenTheSeedIsReleased() {
+        // This is the live update flow: the user starts a smart mix from a song
+        // and likes that song. The anchor must not freeze the playlist.
+        val tracks = variedLibrary(60)
+        val features = variedFeatures(tracks)
+        val current = tracks[10]
+        val anchored = SmartPlaylistEngine.generate(
+            tracks = tracks,
+            features = features,
+            events = emptyList(),
+            likes = emptyList(),
+            nowMs = now,
+            dateIso = "2026-12-18",
+            size = 15,
+            seed = 42L,
+            seedTrack = current
+        )
+        val rebuiltAfterLike = SmartPlaylistEngine.generate(
+            tracks = tracks,
+            features = features,
+            events = emptyList(),
+            likes = listOf(TemporaryLike(current.id, now - 1_000L, Long.MAX_VALUE)),
+            nowMs = now,
+            dateIso = "2026-12-18",
+            size = 15,
+            seed = 42L
+        )
+        assertEquals(current.id, rebuiltAfterLike.entries.first().trackId)
+        assertTrue(rebuiltAfterLike.entries.first().reason.contains("favorites"))
+        assertTrue(
+            "a like must change the playlist, not keep the old order",
+            anchored.entries.map { it.trackId } != rebuiltAfterLike.entries.map { it.trackId }
+        )
+    }
+
+    @Test
     fun mixNeverFillsWithOneArtistEvenInASmallLibrary() {
         val tracks = (1..8).map { i -> track(i.toLong(), "Only Artist", album = "Only Album") }
         val features = tracks.associate { it.id to features(0.5f, 0.5f) }
