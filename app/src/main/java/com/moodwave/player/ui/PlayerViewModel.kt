@@ -90,10 +90,23 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             repo.featureVersion.collectLatest {
                 delay(2500)
+                // While a batch is analyzed, wait for the end-of-batch rebuild below.
+                if (analyzer.status.value.isRunning) return@collectLatest
                 // Building the mix scans every song; keep it off the main thread.
                 withContext(Dispatchers.Default) {
                     features.value = repo.featuresSnapshot()
                     if (mix.value != null) regenerateMix()
+                }
+            }
+        }
+        viewModelScope.launch {
+            // When an analysis batch finishes, refresh the features and rebuild the mix once.
+            analyzer.status.collectLatest { st ->
+                if (st.total > 0 && st.done >= st.total && !st.isRunning) {
+                    withContext(Dispatchers.Default) {
+                        features.value = repo.featuresSnapshot()
+                        regenerateMix(updateLiveQueue = isSmartQueue())
+                    }
                 }
             }
         }

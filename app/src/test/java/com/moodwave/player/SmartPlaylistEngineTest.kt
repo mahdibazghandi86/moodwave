@@ -588,6 +588,96 @@ class SmartPlaylistEngineTest {
         )
     }
 
+    private fun modelFeatures(
+        energyScore: Int,
+        calmScore: Int,
+        moodLabel: String,
+        valence: Float = 0.5f,
+        energy: Float = energyScore / 100f
+    ) = features(valence, energy).copy(
+        analyzed = true,
+        source = "model-v1",
+        energyScore = energyScore,
+        calmScore = calmScore,
+        moodLabel = moodLabel,
+        modelVersion = 1,
+        modelConfidence = 0.8f
+    )
+
+    @Test
+    fun moodUsesModelEnergyAndCalmScores() {
+        // The model label wins even when the old features point another way.
+        assertEquals(Mood.ENERGETIC, modelFeatures(80, 10, "Energetic", valence = 0.3f, energy = 0.3f).mood)
+        assertEquals(Mood.CALM, modelFeatures(15, 75, "Calm", valence = 0.8f).mood)
+        assertEquals(Mood.SAD, modelFeatures(30, 40, "Sad", valence = 0.2f).mood)
+        // Thresholds work without a label too: energy 65+ is Energetic, calm 65+ with energy 35- is Calm.
+        assertEquals(Mood.ENERGETIC, modelFeatures(66, 10, "Balanced").mood)
+        assertEquals(Mood.CALM, modelFeatures(20, 65, "Balanced").mood)
+        assertEquals(Mood.BALANCED, modelFeatures(45, 40, "Balanced").mood)
+        // A song without model scores keeps the old valence/energy rules.
+        assertEquals(Mood.CALM, features(0.5f, 0.2f).mood)
+    }
+
+    @Test
+    fun modelSongsCountForMoreThanOldAudioAndGuesses() {
+        val model = modelFeatures(80, 10, "Energetic")
+        val oldAudio = audioFeatures(0.8f, 0.8f)
+        val guessed = features(0.8f, 0.8f)
+        assertEquals(1f, SmartPlaylistEngine.modelWeight(model), 0.001f)
+        assertTrue(SmartPlaylistEngine.modelWeight(oldAudio) < SmartPlaylistEngine.modelWeight(model))
+        assertTrue(SmartPlaylistEngine.modelWeight(guessed) < SmartPlaylistEngine.modelWeight(oldAudio))
+        assertTrue(
+            SmartPlaylistEngine.weightedSimilarity(model, model) >
+                SmartPlaylistEngine.weightedSimilarity(oldAudio, oldAudio)
+        )
+        assertTrue(
+            SmartPlaylistEngine.weightedSimilarity(oldAudio, oldAudio) >
+                SmartPlaylistEngine.weightedSimilarity(guessed, guessed)
+        )
+    }
+
+    @Test
+    fun modelEnergyScoreDrivesTheSoundVector() {
+        // Raw energy says quiet, the model says loud: the model wins.
+        val energetic = modelFeatures(90, 5, "Energetic", energy = 0.2f)
+        val calm = modelFeatures(10, 90, "Calm", energy = 0.2f)
+        assertTrue(SmartPlaylistEngine.effectiveEnergy(energetic) > 0.6f)
+        assertTrue(SmartPlaylistEngine.effectiveEnergy(calm) < 0.2f)
+        val vec = SmartPlaylistEngine.vectorOf(energetic)
+        assertTrue(vec[1] > 0.6f)
+        assertTrue(SmartPlaylistEngine.vectorOf(calm)[4] > 0.6f)
+        // The two songs sound far apart even though their old numbers are equal.
+        assertTrue(SmartPlaylistEngine.weightedSimilarity(energetic, calm) < 0.8f)
+    }
+
+    @Test
+    fun mixFollowsModelEnergyForAnEnergeticListener() {
+        val energeticTracks = (1..14).map { i -> track(i.toLong(), "E Artist $i", album = "E Album $i") }
+        val calmTracks = (15..28).map { i -> track(i.toLong(), "C Artist $i", album = "C Album $i") }
+        val tracks = energeticTracks + calmTracks
+        val featureMap = buildMap {
+            energeticTracks.forEach { put(it.id, modelFeatures(88, 8, "Energetic", valence = 0.8f)) }
+            calmTracks.forEach { put(it.id, modelFeatures(10, 88, "Calm", valence = 0.3f)) }
+        }
+        val liked = energeticTracks.first()
+        val likes = listOf(TemporaryLike(liked.id, now - 1_000L, Long.MAX_VALUE))
+        val mix = SmartPlaylistEngine.generate(
+            tracks = tracks,
+            features = featureMap,
+            events = emptyList(),
+            likes = likes,
+            nowMs = now,
+            dateIso = "2026-12-18",
+            size = 12,
+            seed = 17L
+        )
+        val ids = mix.entries.map { it.trackId }
+        assertTrue(liked.id in ids)
+        val energeticCount = mix.entries.count { it.moodLabel == "Energetic" }
+        val calmCount = mix.entries.count { it.moodLabel == "Calm" }
+        assertTrue("energetic songs ($energeticCount) should beat calm songs ($calmCount)", energeticCount > calmCount)
+    }
+
     @Test
     fun mixNeverFillsWithOneArtistEvenInASmallLibrary() {
         val tracks = (1..8).map { i -> track(i.toLong(), "Only Artist", album = "Only Album") }

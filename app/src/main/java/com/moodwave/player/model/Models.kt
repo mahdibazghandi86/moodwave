@@ -247,6 +247,10 @@ data class AudioFeatures(
     /** 0..1 confidence of the model result. */
     val modelConfidence: Float = 0f
 ) {
+    /** True when the YAMNet model produced energy and calm scores for this song. */
+    val hasModelScores: Boolean
+        get() = modelVersion >= 1 && energyScore in 0..100 && calmScore in 0..100
+
     val mood: Mood get() = Moods.of(this)
 
     fun vector(): FloatArray = floatArrayOf(
@@ -278,6 +282,20 @@ object Moods {
     fun of(features: AudioFeatures): Mood {
         val v = features.valence.coerceIn(0f, 1f)
         val e = features.energy.coerceIn(0f, 1f)
+        // When the model ran, its energy and calm scores set the mood.
+        // Energetic: energy score 65 or more. Calm: calm score 65 or more
+        // and energy score 35 or less. Sad: the model label is Sad.
+        if (features.hasModelScores) {
+            val es = features.energyScore
+            val cs = features.calmScore
+            val label = features.moodLabel
+            when {
+                label == "Energetic" || es >= 65 -> return Mood.ENERGETIC
+                label == "Sad" -> return if (v < 0.45f) Mood.SAD else Mood.MELANCHOLIC
+                label == "Calm" || (cs >= 65 && es <= 35) -> return Mood.CALM
+                es >= 50 && cs <= 45 && v >= 0.55f -> return Mood.UPLIFTING
+            }
+        }
         return when {
             v < 0.34f && e < 0.58f -> Mood.SAD
             v < 0.43f -> Mood.MELANCHOLIC

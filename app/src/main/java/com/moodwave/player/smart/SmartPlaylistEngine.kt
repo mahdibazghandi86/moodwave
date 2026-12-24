@@ -132,7 +132,7 @@ object SmartPlaylistEngine {
         }
         existing.forEach { entry -> tracksById[entry.trackId]?.let(::register) }
 
-        val seedVec = seedTrack?.let { featureOf(it).vector() }
+        val seedVec = seedTrack?.let { vectorOf(featureOf(it)) }
         val seedTags = seedTrack?.let { topicTagsOf(it, tagOverrides).filter { tag -> tag != "Other" }.toSet() }
             ?.takeIf { it.isNotEmpty() }
         val anchor = if (existing.isEmpty()) {
@@ -397,9 +397,36 @@ object SmartPlaylistEngine {
     internal fun confidenceWeight(f: AudioFeatures): Float =
         if (f.analyzed && (f.source == "audio" || f.source == "manual" || f.source.startsWith("model"))) 1f else 0.45f
 
+    /**
+     * How much the mix trusts a song's sound numbers. Songs with model scores
+     * count fully. Songs with only the old audio analysis count less, so they
+     * cannot pull the mix as hard until the model reaches them.
+     */
+    internal fun modelWeight(f: AudioFeatures): Float = when {
+        f.hasModelScores || (f.analyzed && (f.source == "manual" || f.source.startsWith("model"))) -> 1f
+        f.analyzed && f.source == "audio" -> 0.70f
+        else -> 0.45f
+    }
+
+    /** Energy used by the mix: model score first when it exists. */
+    internal fun effectiveEnergy(f: AudioFeatures): Float =
+        if (f.hasModelScores) {
+            (0.70f * (f.energyScore / 100f) + 0.30f * f.energy).coerceIn(0f, 1f)
+        } else f.energy.coerceIn(0f, 1f)
+
+    /** Sound vector with model energy and calm scores in place when they exist. */
+    internal fun vectorOf(f: AudioFeatures): FloatArray {
+        val v = f.vector()
+        if (f.hasModelScores) {
+            v[1] = effectiveEnergy(f)
+            v[4] = (0.70f * (f.calmScore / 100f) + 0.30f * f.acousticness).coerceIn(0f, 1f)
+        }
+        return v
+    }
+
     fun weightedSimilarity(a: AudioFeatures, b: AudioFeatures): Float {
-        val va = a.vector()
-        val vb = b.vector()
+        val va = vectorOf(a)
+        val vb = vectorOf(b)
         val weights = floatArrayOf(1.2f, 1.0f, 0.8f, 0.7f, 0.6f, 0.6f)
         var sum = 0f
         var weightSum = 0f
@@ -410,7 +437,7 @@ object SmartPlaylistEngine {
         }
         val distance = sqrt(sum / weightSum)
         val similarity = (1f - distance).coerceIn(0f, 1f)
-        val trust = 0.70f + 0.30f * min(confidenceWeight(a), confidenceWeight(b))
+        val trust = 0.70f + 0.30f * min(modelWeight(a), modelWeight(b))
         return similarity * trust
     }
 
@@ -527,7 +554,7 @@ object SmartPlaylistEngine {
             libraryAverage
         } else {
             val weighted = weightedAverageVector(
-                positive.map { featureOf(it) to (affinity[it.id] ?: 0f) * confidenceWeight(featureOf(it)) }
+                positive.map { featureOf(it) to (affinity[it.id] ?: 0f) * modelWeight(featureOf(it)) }
             )
             blendVectors(weighted, libraryAverage, 0.80f)
         }
@@ -536,7 +563,7 @@ object SmartPlaylistEngine {
         val daypartTracks = tracks.filter { (daypartWeights[it.id] ?: 0f) > 0.20f }
         val daypartCentroid = if (daypartTracks.size >= 3) {
             weightedAverageVector(
-                daypartTracks.map { featureOf(it) to (daypartWeights[it.id] ?: 0f) * confidenceWeight(featureOf(it)) }
+                daypartTracks.map { featureOf(it) to (daypartWeights[it.id] ?: 0f) * modelWeight(featureOf(it)) }
             )
         } else null
 
@@ -554,7 +581,7 @@ object SmartPlaylistEngine {
                 baseEnergy = neutral[1]
             } else {
                 val weighted = weightedAverageVector(
-                    moodTracks.map { featureOf(it) to (moodWeights[it.id] ?: 0f) * confidenceWeight(featureOf(it)) }
+                    moodTracks.map { featureOf(it) to (moodWeights[it.id] ?: 0f) * modelWeight(featureOf(it)) }
                 )
                 val totalMoodWeight = moodTracks.sumOf { (moodWeights[it.id] ?: 0f).toDouble() }.toFloat()
                 // Little listening yet -> stay close to neutral.
@@ -602,7 +629,7 @@ object SmartPlaylistEngine {
         val negative = tracks.filter { (affinity[it.id] ?: 0f) < -0.20f }
         val negativeCentroid = if (negative.isEmpty()) null else {
             weightedAverageVector(
-                negative.map { featureOf(it) to -(affinity[it.id] ?: 0f) * confidenceWeight(featureOf(it)) }
+                negative.map { featureOf(it) to -(affinity[it.id] ?: 0f) * modelWeight(featureOf(it)) }
             )
         }
 
@@ -667,15 +694,16 @@ object SmartPlaylistEngine {
         seedVec: FloatArray? = null,
         seedTags: Set<String>? = null
     ): Float {
-        val tasteSim = cosine(f.vector(), profile.centroid)
-        val negativeSim = profile.negativeCentroid?.let { cosine(f.vector(), it) } ?: 0f
+        val tasteSim = cosine(vectorOf(f), profile.centroid)
+        val negativeSim = profile.negativeCentroid?.let { cosine(vectorOf(f), it) } ?: 0f
         val affinity = profile.affinity[track.id] ?: 0f
         val affinityNorm = tanh(affinity / 2f)
         val plays = profile.playCount[track.id] ?: 0
         val novelty = if (plays == 0) 1f else 1f / (1f + plays * 0.6f)
         val artistAff = tanh((profile.artistAffinity[track.artistKey] ?: 0f) / 2f)
         val artistPenalty = tanh((profile.artistSkipPenalty[track.artistKey] ?: 0f) / 1.5f)
-        val moodFit = (1f - abs(f.energy - targetEnergy) * 1.15f - abs(f.valence - targetValence) * 0.55f)
+        val songEnergy = effectiveEnergy(f)
+        val moodFit = (1f - abs(songEnergy - targetEnergy) * 1.15f - abs(f.valence - targetValence) * 0.55f)
             .coerceIn(0f, 1f)
         // A song can have several tags; the best matching tag drives the fit.
         val topicTags = profile.tagsByTrackId[track.id].orEmpty().filter { it != "Other" }
@@ -703,7 +731,7 @@ object SmartPlaylistEngine {
             else -> floatArrayOf(0.34f, 0.20f, 0.08f, 0.26f, 0.08f, 0.04f)
         }
         // A metadata guess counts less for taste fit and mood fit.
-        val confidence = confidenceWeight(f)
+        val confidence = modelWeight(f)
         var score = weights[0] * tasteSim * confidence +
             weights[1] * affinityNorm +
             weights[2] * novelty +
@@ -718,18 +746,18 @@ object SmartPlaylistEngine {
         score += 0.10f * artistPenalty
         // Blend the time-of-day taste into the score.
         profile.daypartCentroid?.let { dc ->
-            val daySim = cosine(f.vector(), dc)
+            val daySim = cosine(vectorOf(f), dc)
             score = score * 0.90f + 0.10f * daySim
         }
-        if (phase == "Wind-down" && f.energy > targetEnergy + 0.10f) {
-            score -= 0.12f * (f.energy - targetEnergy)
+        if (phase == "Wind-down" && songEnergy > targetEnergy + 0.10f) {
+            score -= 0.12f * (songEnergy - targetEnergy)
         }
         if (phase == "Discovery" && plays == 0 && (profile.artistAffinity[track.artistKey] ?: 0f) <= 0.1f) {
             score += 0.06f
         }
         // When the mix is built around one song, pull the sound toward it.
         if (seedVec != null) {
-            val seedSim = cosine(f.vector(), seedVec)
+            val seedSim = cosine(vectorOf(f), seedVec)
             score = score * 0.68f + 0.32f * seedSim
             if (seedTags != null && topicTags.any { it in seedTags }) score += 0.06f
         }
@@ -769,12 +797,12 @@ object SmartPlaylistEngine {
         ) return "A fresh pick from an artist you haven't played"
 
         val nearestLiked = profile.likedTracks
-            .map { it to cosine(f.vector(), featureOf(it).vector()) }
+            .map { it to cosine(vectorOf(f), vectorOf(featureOf(it))) }
             .maxByOrNull { it.second }
         if (nearestLiked != null && nearestLiked.second >= 0.93f) {
             return "Sounds like ${nearestLiked.first.title}"
         }
-        if (phase == "Wind-down" && f.energy < targetEnergy) return "Eases the mix down"
+        if (phase == "Wind-down" && effectiveEnergy(f) < targetEnergy) return "Eases the mix down"
         if (phase == "Discovery") return "A small discovery for today"
         if (f.mood.group == 0) return "Fits your ${profile.moodLabel.lowercase()} mood"
         if (f.mood.group == 2) return "Adds a little lift to your mix"
@@ -799,8 +827,8 @@ object SmartPlaylistEngine {
         val out = FloatArray(6)
         var total = 0f
         for (f in features) {
-            val w = confidenceWeight(f)
-            val v = f.vector()
+            val w = modelWeight(f)
+            val v = vectorOf(f)
             for (i in out.indices) out[i] += v[i] * w
             total += w
         }
@@ -812,7 +840,7 @@ object SmartPlaylistEngine {
         val out = FloatArray(6)
         var total = 0f
         for ((f, w) in items) {
-            val v = f.vector()
+            val v = vectorOf(f)
             for (i in out.indices) out[i] += v[i] * w
             total += w
         }
