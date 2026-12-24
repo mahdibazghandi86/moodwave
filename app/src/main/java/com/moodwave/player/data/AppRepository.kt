@@ -14,6 +14,7 @@ import com.moodwave.player.model.PlaylistEntry
 import com.moodwave.player.model.TemporaryLike
 import com.moodwave.player.model.Track
 import com.moodwave.player.model.TrackEdit
+import com.moodwave.player.model.TrackNameCleaner
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
@@ -272,8 +273,9 @@ class AppRepository(context: Context) {
         synchronized(lock) {
             editMap[trackId] = TrackEdit(
                 trackId = trackId,
-                title = title.trim(),
-                artist = artist.trim(),
+                // Clean site junk and edge signs from edited names too.
+                title = TrackNameCleaner.clean(title),
+                artist = TrackNameCleaner.clean(artist),
                 coverPath = coverPath.trim(),
                 tags = cleanTags
             )
@@ -303,7 +305,7 @@ class AppRepository(context: Context) {
                         artist = track.artist,
                         tags = tagMap[track.id].orEmpty()
                     )
-                val merged = base.mergedBatch(artist, tag)
+                val merged = base.mergedBatch(artist?.let { TrackNameCleaner.clean(it) }, tag)
                 editMap[track.id] = merged
                 if (merged.tags.isEmpty()) tagMap.remove(track.id) else tagMap[track.id] = merged.tags
             }

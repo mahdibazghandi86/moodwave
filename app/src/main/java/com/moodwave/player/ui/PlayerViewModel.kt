@@ -183,7 +183,12 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         val visible = filterDeleted(scanned, deleted)
         if (visible.none { repo.trackEditOf(it.id) != null }) return visible
         return visible.map { track ->
-            val edit = repo.trackEditOf(track.id) ?: return@map track
+            val rawEdit = repo.trackEditOf(track.id) ?: return@map track
+            // Old saved edits may still hold site junk; clean them on the way out too.
+            val edit = rawEdit.copy(
+                title = com.moodwave.player.model.TrackNameCleaner.clean(rawEdit.title),
+                artist = com.moodwave.player.model.TrackNameCleaner.clean(rawEdit.artist)
+            )
             val artUri = if (edit.coverPath.isNotBlank() && java.io.File(edit.coverPath).exists()) {
                 "file://" + edit.coverPath
             } else ""

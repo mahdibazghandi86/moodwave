@@ -138,8 +138,11 @@ object TrackNameCleaner {
     val siteWords: List<String> = listOf(
         "musicfa", "melodyfa", "ahangfa", "taranehfa", "sevilmusic", "nex1music",
         "behmusic", "rozmusic", "irmp3", "mp3ir", "nicmusic", "topmusic",
+        "zingmp3", "songslover", "nhaccuatui", "mp3teca", "raagtune", "pagalworld",
+        "djmaza", "wapking", "sensongs", "naasongs", "beemp3", "mp3bee", "songspk",
+        "mrjatt", "mirchi", "musicbadshah", "hindiwap", "downloadming",
         "موزیکفا", "ملودیفا", "آهنگفا", "ترانهفا", "سویل موزیک", "نیک موزیک",
-        "به موزیک", "رز موزیک"
+        "به موزیک", "رز موزیک", "زیگ‌ام‌پی‌تری"
     )
 
     private val tlds = listOf(
@@ -182,6 +185,19 @@ object TrackNameCleaner {
         )
     }
 
+    /** Decoration signs that have no meaning at the start or end of a name. */
+    private const val edgeJunk = "-_|:•♪·.,;~+–—"
+
+    private fun trimEdges(value: String): String {
+        var start = 0
+        var end = value.length
+        while (start < end && isEdgeJunk(value[start])) start++
+        while (end > start && isEdgeJunk(value[end - 1])) end--
+        return value.substring(start, end)
+    }
+
+    private fun isEdgeJunk(c: Char): Boolean = c.isWhitespace() || edgeJunk.indexOf(c) >= 0
+
     fun clean(raw: String): String {
         var s = raw.trim()
         if (s.isEmpty()) return ""
@@ -198,9 +214,12 @@ object TrackNameCleaner {
             s = pattern.replace(s, " ")
         }
         s = quality.replace(s, " ")
-        // Extra separators and repeated spaces go away; ends are trimmed.
+        // Separators between words become spaces; repeated spaces go away.
         s = separators.replace(s, " ")
-        s = spaces.replace(s, " ").trim().trim('-', '_', '|', ':', ' ')
+        s = spaces.replace(s, " ")
+        // Leftover signs after a removed site name, at the ends only.
+        // Signs in the middle of a real name stay, for example "Rock • Roll".
+        s = trimEdges(s)
         // Nothing left: the caller falls back to the original name.
         return s.ifBlank { raw.trim() }
     }
