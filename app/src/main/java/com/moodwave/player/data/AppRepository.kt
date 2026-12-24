@@ -485,6 +485,7 @@ class AppRepository(context: Context) {
                     eqGains = gains,
                     bassBoost = o.optDouble("bass", 0.0).toFloat(),
                     virtualizer = o.optDouble("virt", 0.0).toFloat(),
+                    volume = o.optDouble("vol", 1.0).toFloat().coerceIn(0f, 2f),
                     preset = o.optString("preset", "Flat"),
                     eqEnabled = o.optBoolean("eqOn", false),
                     accent = o.optString("accent", "green"),
@@ -641,6 +642,7 @@ class AppRepository(context: Context) {
             .put("eq", eq)
             .put("bass", s.bassBoost.toDouble())
             .put("virt", s.virtualizer.toDouble())
+            .put("vol", s.volume.toDouble())
             .put("preset", s.preset)
             .put("eqOn", s.eqEnabled)
             .put("accent", s.accent)

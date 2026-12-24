@@ -366,6 +366,8 @@ data class PlaybackSettings(
     val eqGains: List<Float> = listOf(0f, 0f, 0f, 0f, 0f),
     val bassBoost: Float = 0f,
     val virtualizer: Float = 0f,
+    /** Volume slider: 0..2 (0%..200%). Above 1.0 the extra level is a loudness boost. */
+    val volume: Float = 1f,
     val preset: String = "Flat",
     /** Equalizer is off by default; the user turns it on from settings. */
     val eqEnabled: Boolean = false,
@@ -377,7 +379,7 @@ data class PlaybackSettings(
     val pitchFactor: Float get() = 2.0.pow(pitchSemitones / 12.0).toFloat()
     val isDefault: Boolean
         get() = speed == 1f && pitchSemitones == 0f && !eqEnabled &&
-            bassBoost == 0f && virtualizer == 0f
+            bassBoost == 0f && virtualizer == 0f && volume == 1f
 
     fun withEqGains(gains: List<Float>): PlaybackSettings {
         val normalized = List(5) { i -> (gains.getOrElse(i) { 0f }).coerceIn(-12f, 12f) }
@@ -386,6 +388,16 @@ data class PlaybackSettings(
             ?.key ?: "Custom"
         return copy(eqGains = normalized, preset = matchingPreset, eqEnabled = true)
     }
+}
+
+/**
+ * Gain in millibels for the loudness booster above 100%. 100% and lower give 0.
+ * 150% is about +3.5 dB and 200% is about +6 dB.
+ */
+fun loudnessBoostMb(volume: Float): Int {
+    val v = volume.coerceIn(1f, 2f)
+    if (v <= 1.0001f) return 0
+    return ((20.0 * kotlin.math.log10(v.toDouble())) * 1000.0).toInt()
 }
 
 data class PlaylistEntry(

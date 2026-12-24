@@ -308,6 +308,9 @@ class PlaybackManager(context: Context, private val repo: AppRepository) {
     }
 
     private fun applySettings(settings: PlaybackSettings) {
+        // Up to 100% is plain player volume. The extra level above 100% is
+        // added by the loudness enhancer in AudioEffectsController.
+        runCatching { player.volume = settings.volume.coerceIn(0f, 1f) }
         runCatching {
             player.playbackParameters = PlaybackParameters(
                 settings.speed.coerceIn(0.25f, 4f),

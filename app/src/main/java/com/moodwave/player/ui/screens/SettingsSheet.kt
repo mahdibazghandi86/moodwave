@@ -233,6 +233,32 @@ fun SettingsSheet(viewModel: PlayerViewModel, onDismiss: () -> Unit) {
             )
             Spacer(Modifier.height(16.dp))
 
+            // --------------------------------------------------------- volume
+            SettingHeader("Volume", "${(settings.volume * 100f).roundToInt()}%")
+            Slider(
+                value = settings.volume,
+                onValueChange = { v -> viewModel.updateSettings { it.copy(volume = v) } },
+                valueRange = 0f..2f,
+                colors = greenSliderColors(),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(1.0f to "100%", 1.5f to "150%", 2.0f to "200%").forEach { (value, label) ->
+                    WaveChip(
+                        text = label,
+                        selected = abs(settings.volume - value) < 0.01f,
+                        onClick = { viewModel.updateSettings { it.copy(volume = value) } }
+                    )
+                }
+            }
+            Text(
+                text = "Above 100% uses the phone's loudness booster with a limiter. Some phones support it only partly.",
+                color = TextSecondary,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(top = 6.dp)
+            )
+            Spacer(Modifier.height(16.dp))
+
             // --------------------------------------------------- extra effects
             SettingHeader("Bass boost", "${(settings.bassBoost * 100f).roundToInt()}%")
             Slider(

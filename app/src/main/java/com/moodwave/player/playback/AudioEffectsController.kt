@@ -1,9 +1,13 @@
 package com.moodwave.player.playback
 
 import android.media.audiofx.BassBoost
+import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.Equalizer
+import android.media.audiofx.LoudnessEnhancer
 import android.media.audiofx.Virtualizer
+import android.os.Build
 import com.moodwave.player.model.PlaybackSettings
+import com.moodwave.player.model.loudnessBoostMb
 import kotlin.math.ln
 
 /**
@@ -19,6 +23,8 @@ class AudioEffectsController {
     private var equalizer: Equalizer? = null
     private var bassBoost: BassBoost? = null
     private var virtualizer: Virtualizer? = null
+    private var loudness: LoudnessEnhancer? = null
+    private var limiter: DynamicsProcessing? = null
     private var bandCentersHz = FloatArray(0)
     private var minLevelMb = -1500
     private var maxLevelMb = 1500
@@ -60,6 +66,30 @@ class AudioEffectsController {
             val v = Virtualizer(0, audioSessionId)
             if (v.strengthSupported) virtualizer = v else v.release()
         }
+        runCatching {
+            loudness = LoudnessEnhancer(audioSessionId)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            // Simple safety limiter: catches loud peaks after the boost so the
+            // sound does not clip badly at 150% and 200%.
+            runCatching {
+                val limiterStage = DynamicsProcessing.Limiter(
+                    true,  // in use
+                    true,  // enabled
+                    0,     // link group
+                    1f,    // attack time in ms
+                    100f,  // release time in ms
+                    20f,   // ratio
+                    -1.5f, // threshold in dB
+                    0f     // post gain in dB
+                )
+                val cfg = DynamicsProcessing.Config.Builder(
+                    DynamicsProcessing.VARIANT_FAVOR_TIME_RESOLUTION,
+                    2, false, 0, false, 0, false, 0, true
+                ).setLimiterAllChannelsTo(limiterStage).build()
+                limiter = DynamicsProcessing(0, audioSessionId, cfg)
+            }
+        }
         desired?.let { applyInternal(it) }
     }
 
@@ -99,6 +129,16 @@ class AudioEffectsController {
                 runCatching { v.setEnabled(strength > 0) }
             }
         }
+        val boostMb = loudnessBoostMb(settings.volume)
+        runCatching {
+            loudness?.let { le ->
+                if (boostMb > 0) runCatching { le.setTargetGain(boostMb) }
+                runCatching { le.setEnabled(boostMb > 0) }
+            }
+        }
+        runCatching {
+            limiter?.let { dp -> runCatching { dp.setEnabled(boostMb > 0) } }
+        }
     }
 
     private fun interpolateGain(gains: List<Float>, hz: Float): Float {
@@ -116,9 +156,13 @@ class AudioEffectsController {
         runCatching { equalizer?.release() }
         runCatching { bassBoost?.release() }
         runCatching { virtualizer?.release() }
+        runCatching { loudness?.release() }
+        runCatching { limiter?.release() }
         equalizer = null
         bassBoost = null
         virtualizer = null
+        loudness = null
+        limiter = null
     }
 
     @Synchronized
