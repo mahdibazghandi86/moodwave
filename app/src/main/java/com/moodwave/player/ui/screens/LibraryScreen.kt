@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
@@ -33,11 +34,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -45,6 +48,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.moodwave.player.model.Track
 import com.moodwave.player.ui.LibraryFilter
 import com.moodwave.player.ui.PlayerViewModel
+import com.moodwave.player.ui.TrackSharer
 import com.moodwave.player.ui.components.TrackRow
 import com.moodwave.player.ui.components.WaveChip
 import com.moodwave.player.ui.components.formatTime
@@ -52,6 +56,9 @@ import com.moodwave.player.ui.theme.AppBackground
 import com.moodwave.player.ui.theme.AppSurfaceHigh
 import com.moodwave.player.ui.theme.SpotifyGreen
 import com.moodwave.player.ui.theme.TextSecondary
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun LibraryScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
@@ -66,6 +73,8 @@ fun LibraryScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var editTrackId by remember { mutableStateOf<Long?>(null) }
     var showBatchEdit by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     BackHandler(enabled = selecting) { selectedIds = emptySet() }
     // Newest songs first.
     val newestFirst: List<Track> = remember(tracks) {
@@ -215,7 +224,53 @@ fun LibraryScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
                     Spacer(Modifier.padding(horizontal = 2.dp))
                     Text("Edit", fontWeight = FontWeight.SemiBold)
                 }
-                Spacer(Modifier.padding(horizontal = 6.dp))
+                Spacer(Modifier.padding(horizontal = 4.dp))
+                OutlinedButton(
+                    onClick = {
+                        val targets = tracks.filter { it.id in selectedIds }
+                        scope.launch {
+                            val prep = withContext(Dispatchers.IO) {
+                                runCatching { TrackSharer.prepare(context, targets) }
+                                    .getOrElse { com.moodwave.player.ui.SharePrep(null, targets.size, 0) }
+                            }
+                            if (prep.found == 0) {
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "Song file is not available",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            } else {
+                                val started = TrackSharer.launch(context, prep)
+                                if (!started) {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "No app can share this file",
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
+                                } else {
+                                    if (prep.found < prep.requested) {
+                                        val missing = prep.requested - prep.found
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            if (missing == 1) "1 song file is not available"
+                                            else "$missing song files are not available",
+                                            android.widget.Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                    selectedIds = emptySet()
+                                }
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
+                    colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
+                ) {
+                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.padding(horizontal = 2.dp))
+                    Text("Share", fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(Modifier.padding(horizontal = 4.dp))
                 OutlinedButton(
                     onClick = { showDeleteConfirm = true },
                     shape = RoundedCornerShape(50),
