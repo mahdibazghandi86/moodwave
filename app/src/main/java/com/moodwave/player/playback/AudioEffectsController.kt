@@ -4,13 +4,16 @@ import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
 import android.media.audiofx.Virtualizer
 import com.moodwave.player.model.PlaybackSettings
-import kotlin.math.abs
 import kotlin.math.ln
 
 /**
  * Applies the equalizer, bass boost and virtualizer from [PlaybackSettings] to
- * the ExoPlayer audio session. Every effect call is guarded because some
- * devices do not support all effects.
+ * the ExoPlayer audio session.
+ *
+ * ExoPlayer only creates its audio session when it starts writing audio, so the
+ * session id is usually not known when the player is built. [attach] is called
+ * again whenever the session id changes and from the playback tick as a retry.
+ * Every effect call is guarded because some devices do not support all effects.
  */
 class AudioEffectsController {
     private var equalizer: Equalizer? = null
@@ -19,10 +22,24 @@ class AudioEffectsController {
     private var bandCentersHz = FloatArray(0)
     private var minLevelMb = -1500
     private var maxLevelMb = 1500
+    private var sessionId = 0
+    private var desired: PlaybackSettings? = null
+    private var lastAttachAttemptMs = 0L
 
+    /**
+     * Binds the effects to the given audio session and re-applies the last
+     * settings. Safe to call often: it skips the work when the same session is
+     * already bound, and retries a failed attach at most once per second.
+     */
     @Synchronized
-    fun attach(audioSessionId: Int) {
-        if (audioSessionId <= 0 || equalizer != null) return
+    fun attach(audioSessionId: Int, force: Boolean = false) {
+        if (audioSessionId <= 0) return
+        if (!force && audioSessionId == sessionId && equalizer != null) return
+        val now = System.currentTimeMillis()
+        if (!force && audioSessionId == sessionId && now - lastAttachAttemptMs < 1000L) return
+        lastAttachAttemptMs = now
+        releaseEffects()
+        sessionId = audioSessionId
         runCatching {
             val eq = Equalizer(0, audioSessionId)
             val range = eq.bandLevelRange
@@ -43,15 +60,20 @@ class AudioEffectsController {
             val v = Virtualizer(0, audioSessionId)
             if (v.strengthSupported) virtualizer = v else v.release()
         }
+        desired?.let { applyInternal(it) }
     }
 
+    /** Remembers the settings and applies them when the effects are bound. */
     @Synchronized
     fun apply(settings: PlaybackSettings) {
+        desired = settings
+        applyInternal(settings)
+    }
+
+    private fun applyInternal(settings: PlaybackSettings) {
         runCatching {
             equalizer?.let { eq ->
-                // The equalizer stays off unless the user turns it on in settings.
-                val enabled = settings.eqEnabled && settings.eqGains.any { abs(it) > 0.05f }
-                eq.setEnabled(enabled)
+                // Set the band levels first, then turn the effect on.
                 for (b in 0 until eq.numberOfBands) {
                     val hz = bandCentersHz.getOrElse(b) { 1000f }
                     val gainDb = interpolateGain(settings.eqGains, hz)
@@ -60,20 +82,21 @@ class AudioEffectsController {
                         .toShort()
                     runCatching { eq.setBandLevel(b.toShort(), millibels) }
                 }
+                runCatching { eq.setEnabled(settings.eqEnabled) }
             }
         }
         runCatching {
             bassBoost?.let { bb ->
                 val strength = (settings.bassBoost.coerceIn(0f, 1f) * 1000f).toInt()
-                bb.setEnabled(strength > 0)
-                if (strength > 0) bb.setStrength(strength.toShort())
+                if (strength > 0) runCatching { bb.setStrength(strength.toShort()) }
+                runCatching { bb.setEnabled(strength > 0) }
             }
         }
         runCatching {
             virtualizer?.let { v ->
                 val strength = (settings.virtualizer.coerceIn(0f, 1f) * 1000f).toInt()
-                v.setEnabled(strength > 0)
-                if (strength > 0) v.setStrength(strength.toShort())
+                if (strength > 0) runCatching { v.setStrength(strength.toShort()) }
+                runCatching { v.setEnabled(strength > 0) }
             }
         }
     }
@@ -89,13 +112,18 @@ class AudioEffectsController {
         return gains[low] * (1f - frac) + gains[low + 1] * frac
     }
 
-    @Synchronized
-    fun release() {
+    private fun releaseEffects() {
         runCatching { equalizer?.release() }
         runCatching { bassBoost?.release() }
         runCatching { virtualizer?.release() }
         equalizer = null
         bassBoost = null
         virtualizer = null
+    }
+
+    @Synchronized
+    fun release() {
+        releaseEffects()
+        sessionId = 0
     }
 }

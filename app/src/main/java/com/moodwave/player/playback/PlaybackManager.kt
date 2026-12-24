@@ -85,6 +85,12 @@ class PlaybackManager(context: Context, private val repo: AppRepository) {
                 _isPlaying.value = isPlaying
             }
 
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                // ExoPlayer creates or replaces its audio session lazily; bind
+                // the effects to the new session so they stay in the sound path.
+                runCatching { effects.attach(audioSessionId, force = true) }
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 // A broken file must not stop the whole mix.
                 if (player.hasNextMediaItem()) {
@@ -312,6 +318,9 @@ class PlaybackManager(context: Context, private val repo: AppRepository) {
     }
 
     private fun tick() {
+        // First chance to bind the effects when no session event arrived yet,
+        // and a retry if the device failed to create the effect earlier.
+        runCatching { effects.attach(player.audioSessionId) }
         val index = player.currentMediaItemIndex
         val track = _queue.value.getOrNull(index)
         val state = player.playbackState
