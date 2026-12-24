@@ -130,7 +130,12 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                     if (missing.isNotEmpty()) {
                         repo.putFeatures(missing.associate { it.id to HeuristicFeatures.fromTrack(it) }, persist = true)
                     }
-                    val toAnalyze = rawTracks.filter { repo.featureOf(it.id)?.analyzed != true }
+                    // Songs with no analysis, or with an older model version, get one analysis pass.
+                    val toAnalyze = rawTracks.filter { track ->
+                        val f = repo.featureOf(track.id)
+                        f == null || !f.analyzed ||
+                            f.modelVersion < com.moodwave.player.audio.YamNetMapper.MODEL_VERSION
+                    }
                     analyzer.enqueue(toAnalyze)
                     features.value = repo.featuresSnapshot()
                 }

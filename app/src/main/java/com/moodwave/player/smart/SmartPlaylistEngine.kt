@@ -395,7 +395,7 @@ object SmartPlaylistEngine {
      * guess cannot pull the taste profile or the mix by itself.
      */
     internal fun confidenceWeight(f: AudioFeatures): Float =
-        if (f.analyzed && (f.source == "audio" || f.source == "manual")) 1f else 0.45f
+        if (f.analyzed && (f.source == "audio" || f.source == "manual" || f.source.startsWith("model"))) 1f else 0.45f
 
     fun weightedSimilarity(a: AudioFeatures, b: AudioFeatures): Float {
         val va = a.vector()

@@ -235,7 +235,17 @@ data class AudioFeatures(
     val loudnessDb: Float,
     val instrumentalness: Float = 0.2f,
     val analyzed: Boolean = false,
-    val source: String = "heuristic"
+    val source: String = "heuristic",
+    /** 0..100 energy score from the sound model; -1 means not analyzed by the model yet. */
+    val energyScore: Int = -1,
+    /** 0..100 calm score from the sound model; -1 means not analyzed by the model yet. */
+    val calmScore: Int = -1,
+    /** Energetic, Calm, Sad or Balanced; blank when the model has not run yet. */
+    val moodLabel: String = "",
+    /** Model version that produced the scores. 0 means the old analysis only. */
+    val modelVersion: Int = 0,
+    /** 0..1 confidence of the model result. */
+    val modelConfidence: Float = 0f
 ) {
     val mood: Mood get() = Moods.of(this)
 

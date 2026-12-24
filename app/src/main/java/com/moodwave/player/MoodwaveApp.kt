@@ -16,7 +16,7 @@ class MoodwaveApp : Application() {
     override fun onCreate() {
         super.onCreate()
         repository = AppRepository(this)
-        analyzer = AudioAnalyzer(this, repository)
         playback = PlaybackManager(this, repository)
+        analyzer = AudioAnalyzer(this, repository) { playback.isPlaying.value }
     }
 }

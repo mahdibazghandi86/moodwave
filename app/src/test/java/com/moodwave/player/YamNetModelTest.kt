@@ -118,6 +118,55 @@ class YamNetModelTest {
     }
 
     @Test
+    fun modelResultIsBlendedWithCurrentAnalysis() {
+        val base = com.moodwave.player.model.AudioFeatures(
+            energy = 0.2f,
+            valence = 0.4f,
+            tempo = 95f,
+            danceability = 0.3f,
+            acousticness = 0.1f,
+            brightness = 0.5f,
+            loudnessDb = -14f,
+            analyzed = true,
+            source = "audio"
+        )
+        val model = YamNetMapper.map(
+            scoresFor("Music" to 0.9f, "Dance music" to 0.8f, "Lullaby" to 0.9f, "Tender music" to 0.9f),
+            labels()
+        )
+        val merged = YamNetMapper.mergeInto(base, model)
+        val expectedEnergy = 0.6f * (model.energyScore / 100f) + 0.4f * 0.2f
+        val expectedCalm = 0.6f * (model.calmScore / 100f) + 0.4f * 0.1f
+        assertEquals(expectedEnergy, merged.energy, 0.0001f)
+        assertEquals(expectedCalm, merged.acousticness, 0.0001f)
+        assertEquals(0.6f * (model.energyScore / 100f) + 0.4f * 0.3f, merged.danceability, 0.0001f)
+        assertEquals(model.energyScore, merged.energyScore)
+        assertEquals(model.calmScore, merged.calmScore)
+        assertEquals(model.moodLabel, merged.moodLabel)
+        assertEquals(YamNetMapper.MODEL_VERSION, merged.modelVersion)
+        assertEquals(YamNetMapper.MODEL_SOURCE, merged.source)
+        assertTrue(merged.analyzed)
+        assertEquals(0.4f, merged.valence, 0.0001f)
+        assertEquals(95f, merged.tempo, 0.0001f)
+    }
+
+    @Test
+    fun mergeKeepsScoresInRange() {
+        val base = com.moodwave.player.model.AudioFeatures(
+            energy = 1f, valence = 1f, tempo = 200f, danceability = 1f,
+            acousticness = 1f, brightness = 1f, loudnessDb = 0f
+        )
+        val model = com.moodwave.player.audio.YamNetMood(
+            energyScore = 150, calmScore = -20, moodLabel = "", confidence = 2f
+        )
+        val merged = YamNetMapper.mergeInto(base, model)
+        assertTrue(merged.energy in 0f..1f)
+        assertTrue(merged.calmScore in 0..100)
+        assertEquals(YamNetMapper.BALANCED, merged.moodLabel)
+        assertEquals(1f, merged.modelConfidence, 0.0001f)
+    }
+
+    @Test
     fun emptyInputGivesNeutralResult() {
         val result = YamNetMapper.map(FloatArray(0), emptyList())
         assertEquals(YamNetMapper.BALANCED, result.moodLabel)

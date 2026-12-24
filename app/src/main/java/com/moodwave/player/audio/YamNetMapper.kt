@@ -130,6 +130,34 @@ object YamNetMapper {
         )
     }
 
+    /** How much the model result counts against the current audio analysis. */
+    const val MODEL_WEIGHT = 0.60f
+
+    /**
+     * Mixes the YAMNet result (60%) with the current spectral analysis (40%)
+     * so songs the model knows poorly, like Persian music, still stay useful.
+     */
+    fun mergeInto(base: com.moodwave.player.model.AudioFeatures, model: YamNetMood): com.moodwave.player.model.AudioFeatures {
+        val modelEnergy = model.energyScore.coerceIn(0, 100) / 100f
+        val modelCalm = model.calmScore.coerceIn(0, 100) / 100f
+        val keep = 1f - MODEL_WEIGHT
+        val energy = (MODEL_WEIGHT * modelEnergy + keep * base.energy).coerceIn(0f, 1f)
+        val danceability = (MODEL_WEIGHT * modelEnergy + keep * base.danceability).coerceIn(0f, 1f)
+        val acousticness = (MODEL_WEIGHT * modelCalm + keep * base.acousticness).coerceIn(0f, 1f)
+        return base.copy(
+            energy = energy,
+            danceability = danceability,
+            acousticness = acousticness,
+            analyzed = true,
+            source = MODEL_SOURCE,
+            energyScore = model.energyScore.coerceIn(0, 100),
+            calmScore = model.calmScore.coerceIn(0, 100),
+            moodLabel = model.moodLabel.ifBlank { BALANCED },
+            modelVersion = MODEL_VERSION,
+            modelConfidence = model.confidence.coerceIn(0f, 1f)
+        )
+    }
+
     /** Averages the two strongest class scores in a group. */
     private fun topMean(values: List<Float>): Float {
         if (values.isEmpty()) return 0f

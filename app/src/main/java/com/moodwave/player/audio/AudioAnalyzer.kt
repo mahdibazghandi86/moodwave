@@ -1,7 +1,10 @@
 package com.moodwave.player.audio
 
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.net.Uri
+import android.os.BatteryManager
 import com.moodwave.player.data.AppRepository
 import com.moodwave.player.model.Track
 import kotlinx.coroutines.CoroutineScope
@@ -9,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -27,9 +31,18 @@ data class AnalysisStatus(
  * Analyzes songs in the background, one at a time, and stores the result in
  * [AppRepository]. Decoding failures fall back to metadata heuristics so every
  * song always has features.
+ *
+ * Every song also gets one pass of the YAMNet model. Songs whose stored result
+ * has a lower [YamNetMapper.MODEL_VERSION] are queued once and upgraded; their
+ * old values stay in place if decoding or the model fails.
  */
-class AudioAnalyzer(context: Context, private val repo: AppRepository) {
+class AudioAnalyzer(
+    context: Context,
+    private val repo: AppRepository,
+    private val isPlaying: () -> Boolean = { false }
+) {
     private val appContext = context.applicationContext
+    private val yamNet = YamNetAnalyzer(appContext)
     // Decoding is blocking codec and file work, so it runs on the IO pool.
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val channel = Channel<Long>(Channel.UNLIMITED)
@@ -50,22 +63,28 @@ class AudioAnalyzer(context: Context, private val repo: AppRepository) {
                 val track = pending.remove(trackId)
                 queued.remove(trackId)
                 if (track != null) {
-                    analyze(track)
+                    runCatching { analyze(track) }
                     done++
                     if (sincePersist >= 4) flush()
                     _status.value = AnalysisStatus(done, total, audioAnalyzed)
+                    // Go slower while music is playing, so playback never stutters.
+                    if (isPlaying()) delay(1200)
                 }
             }
         }
     }
 
     /**
-     * Queues songs that do not have stored features yet. Songs whose decode
-     * failed before have analyzed = false, so the next scan tries them again.
+     * Queues songs that are new, have no real analysis yet, or were analyzed
+     * with an older model version. A later scan can retry failed songs.
      */
     fun enqueue(tracks: List<Track>) {
+        val targets = tracks.filter { track ->
+            val existing = repo.featureOf(track.id)
+            existing == null || !existing.analyzed || existing.modelVersion < YamNetMapper.MODEL_VERSION
+        }
         val added = ArrayList<Track>()
-        for (track in tracks) {
+        for (track in targets) {
             if (queued.putIfAbsent(track.id, true) == null) added.add(track)
         }
         if (added.isEmpty()) return
@@ -80,25 +99,58 @@ class AudioAnalyzer(context: Context, private val repo: AppRepository) {
     private fun analyze(track: Track) {
         val hint = HeuristicFeatures.fromTrack(track)
         val existing = repo.featureOf(track.id)
-        // Heuristics that were already stored at library load are replaced.
-        if (existing != null && existing.analyzed && existing.source == "audio") return
-        val features = try {
-            val samples = PcmDecoder.decode(appContext, Uri.parse(track.uri))
-            if (samples != null && samples.size >= 4096) {
-                val audio = AudioFeatureExtractor.analyzeSections(samples)
-                audioAnalyzed++
-                AudioFeatureExtractor.mergeWithHint(audio, hint)
-            } else {
-                // Decode failed: keep the guess but mark it not analyzed,
-                // so the next scan tries this song again.
-                hint.copy(source = "heuristic-failed")
-            }
+        // Already analyzed by the current model version: keep it as it is.
+        if (existing != null && existing.analyzed &&
+            existing.modelVersion >= YamNetMapper.MODEL_VERSION
+        ) return
+        // Low battery and not charging: leave the old result and retry later.
+        if (!hasEnoughBattery()) return
+
+        val samples = try {
+            PcmDecoder.decode(appContext, Uri.parse(track.uri))
         } catch (_: Throwable) {
-            hint.copy(source = "heuristic-failed")
+            null
         }
-        repo.putFeature(track.id, features, persist = false)
+        if (samples == null || samples.size < 4096) {
+            // Decode failed: keep an earlier real result; otherwise keep the guess.
+            if (existing == null || !existing.analyzed) {
+                repo.putFeature(track.id, hint.copy(source = "heuristic-failed"), persist = false)
+                sincePersist++
+            }
+            return
+        }
+
+        val audio = AudioFeatureExtractor.analyzeSections(samples)
+        audioAnalyzed++
+        val base = AudioFeatureExtractor.mergeWithHint(audio, hint)
+
+        // The model runs on fewer windows while music plays to keep the CPU calm.
+        val windows = if (isPlaying()) PLAYING_WINDOWS else YamNetAnalyzer.DEFAULT_WINDOWS
+        val model = runCatching { yamNet.analyze(samples, windows) }.getOrNull()
+
+        val result = when {
+            model != null -> YamNetMapper.mergeInto(base, model)
+            // Model failed: keep an earlier model result when there was one.
+            existing != null && existing.modelVersion >= YamNetMapper.MODEL_VERSION -> existing
+            else -> base
+        }
+        // base has modelVersion 0, so a failed model song is tried again next scan.
+        repo.putFeature(track.id, result, persist = false)
         sincePersist++
     }
+
+    private fun hasEnoughBattery(): Boolean = runCatching {
+        val intent = appContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            ?: return@runCatching true
+        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL
+        if (charging) return@runCatching true
+        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+        if (level < 0 || scale <= 0) return@runCatching true
+        level * 100 / scale >= 20
+    }.getOrDefault(true)
 
     private fun flush() {
         repo.persistFeatures()
@@ -106,6 +158,11 @@ class AudioAnalyzer(context: Context, private val repo: AppRepository) {
     }
 
     fun cancel() {
+        runCatching { yamNet.close() }
         scope.cancel()
+    }
+
+    companion object {
+        private const val PLAYING_WINDOWS = 12
     }
 }

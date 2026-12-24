@@ -388,6 +388,11 @@ class AppRepository(context: Context) {
                         .put("i", f.instrumentalness.toDouble())
                         .put("an", f.analyzed)
                         .put("s", f.source)
+                        .put("es", f.energyScore)
+                        .put("cs", f.calmScore)
+                        .put("ml", f.moodLabel)
+                        .put("mv", f.modelVersion)
+                        .put("mc", f.modelConfidence.toDouble())
                 )
             }
             prefs.edit().putString(KEY_FEATURES, root.toString()).apply()
@@ -469,7 +474,12 @@ class AppRepository(context: Context) {
                         loudnessDb = o.optDouble("l", -16.0).toFloat(),
                         instrumentalness = o.optDouble("i", 0.2).toFloat(),
                         analyzed = o.optBoolean("an", false),
-                        source = o.optString("s", "heuristic")
+                        source = o.optString("s", "heuristic"),
+                        energyScore = o.optInt("es", -1),
+                        calmScore = o.optInt("cs", -1),
+                        moodLabel = o.optString("ml", ""),
+                        modelVersion = o.optInt("mv", 0),
+                        modelConfidence = o.optDouble("mc", 0.0).toFloat()
                     )
                 }
             }
