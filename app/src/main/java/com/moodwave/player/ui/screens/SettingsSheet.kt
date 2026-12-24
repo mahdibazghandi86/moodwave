@@ -65,6 +65,7 @@ fun SettingsSheet(viewModel: PlayerViewModel, onDismiss: () -> Unit) {
     val moodOverrides by viewModel.moodOverrides.collectAsStateWithLifecycle()
     val trackTags by viewModel.trackTags.collectAsStateWithLifecycle()
     val lyrics by viewModel.lyrics.collectAsStateWithLifecycle()
+    val features by viewModel.features.collectAsStateWithLifecycle()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val current = currentTrack
     val currentMoodOverride = current?.let { moodOverrides[it.id] }
@@ -320,6 +321,17 @@ fun SettingsSheet(viewModel: PlayerViewModel, onDismiss: () -> Unit) {
                 )
                 Spacer(Modifier.height(6.dp))
                 Text("Mood analysis", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                val sound = features[current.id]
+                Text(
+                    text = if (sound != null && sound.analyzed && sound.hasModelScores) {
+                        "Energy ${sound.energyScore} · Calm ${sound.calmScore} · ${sound.moodLabel}"
+                    } else {
+                        "In the analysis queue…"
+                    },
+                    color = SpotifyGreen,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 2.dp, bottom = 4.dp)
+                )
                 Spacer(Modifier.height(4.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     item {
