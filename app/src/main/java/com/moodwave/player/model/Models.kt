@@ -283,16 +283,18 @@ object Moods {
         val v = features.valence.coerceIn(0f, 1f)
         val e = features.energy.coerceIn(0f, 1f)
         // When the model ran, its energy and calm scores set the mood.
-        // Energetic: energy score 65 or more. Calm: calm score 65 or more
-        // and energy score 35 or less. Sad: the model label is Sad.
+        // Energetic: energy score 60 or more. Calm: calm score 60 or more
+        // AND energy score 30 or less. A model label alone is not enough:
+        // an old or wrong "Calm" label cannot win over a high energy score.
         if (features.hasModelScores) {
             val es = features.energyScore
             val cs = features.calmScore
             val label = features.moodLabel
             when {
-                label == "Energetic" || es >= 65 -> return Mood.ENERGETIC
-                label == "Sad" -> return if (v < 0.45f) Mood.SAD else Mood.MELANCHOLIC
-                label == "Calm" || (cs >= 65 && es <= 35) -> return Mood.CALM
+                label == "Energetic" || es >= 60 -> return Mood.ENERGETIC
+                label == "Sad" && es < 55 -> return if (v < 0.45f) Mood.SAD else Mood.MELANCHOLIC
+                cs >= 60 && es <= 30 -> return Mood.CALM
+                label == "Calm" && cs >= 60 && es <= 30 -> return Mood.CALM
                 es >= 50 && cs <= 45 && v >= 0.55f -> return Mood.UPLIFTING
             }
         }

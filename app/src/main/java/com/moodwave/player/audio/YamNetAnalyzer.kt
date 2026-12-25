@@ -81,7 +81,8 @@ class YamNetAnalyzer(context: Context) : Closeable {
 
     /**
      * Analyzes up to [maxWindows] windows spread over the given clip and maps
-     * the average scores to energy, calm and a mood label.
+     * the window scores to energy, calm and a mood label. Loud sections and
+     * silent windows are handled by [YamNetMapper.aggregate].
      */
     fun analyze(samples: FloatArray, maxWindows: Int = DEFAULT_WINDOWS): YamNetMood? {
         if (samples.size < YamNetMapper.WINDOW_SAMPLES) return null
@@ -90,19 +91,15 @@ class YamNetAnalyzer(context: Context) : Closeable {
         runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
         try {
             val windows = buildWindows(samples.size, maxWindows)
-            val average = FloatArray(outputSize)
-            var count = 0
+            val results = ArrayList<FloatArray>(windows.size)
             for (start in windows) {
                 val window = FloatArray(YamNetMapper.WINDOW_SAMPLES)
                 System.arraycopy(samples, start, window, 0, YamNetMapper.WINDOW_SAMPLES)
                 val scores = analyzeWindow(window) ?: continue
-                val n = minOf(average.size, scores.size)
-                for (i in 0 until n) average[i] += scores[i]
-                count++
+                results.add(scores)
             }
-            if (count == 0) return null
-            for (i in average.indices) average[i] /= count
-            return YamNetMapper.map(average, labels)
+            if (results.isEmpty()) return null
+            return YamNetMapper.aggregate(results, labels)
         } finally {
             runCatching { Process.setThreadPriority(previousPriority) }
         }
