@@ -547,7 +547,13 @@ data class PlaybackSettings(
     /** When the mood was last reset. 0 means never. Listening before this counts little. */
     val moodResetAtMs: Long = 0L,
     /** Play order from the player button. Saved with the other settings. */
-    val playMode: PlayMode = PlayMode.OFF
+    val playMode: PlayMode = PlayMode.OFF,
+    /** Vocal separation switch. Off means no separation work and normal playback. */
+    val vocalSeparationEnabled: Boolean = false,
+    /** Vocal slider: 0..1 (0%..100%). */
+    val vocalGain: Float = 1f,
+    /** Music (beat) slider: 0..1 (0%..100%). */
+    val musicGain: Float = 1f
 ) {
     val pitchFactor: Float get() = 2.0.pow(pitchSemitones / 12.0).toFloat()
     val isDefault: Boolean

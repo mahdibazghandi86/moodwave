@@ -6,6 +6,8 @@ import androidx.lifecycle.viewModelScope
 import com.moodwave.player.MoodwaveApp
 import com.moodwave.player.audio.AnalysisStatus
 import com.moodwave.player.audio.HeuristicFeatures
+import com.moodwave.player.audio.separation.SeparationStatus
+import com.moodwave.player.model.VocalModelStatus
 import com.moodwave.player.data.MusicLibrary
 import com.moodwave.player.model.AudioFeatures
 import com.moodwave.player.model.DailyMix
@@ -77,6 +79,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     val smartQueueState = MutableStateFlow(false)
     val libraryFilter = MutableStateFlow(LibraryFilter.ALL)
     val settings: StateFlow<PlaybackSettings> = repo.settings
+    val vocalModelStatus: StateFlow<VocalModelStatus> = moodApp.vocalModelStore.status
+    val separationStatus: StateFlow<SeparationStatus> = moodApp.separationEngine.status
     val analysis: StateFlow<AnalysisStatus> = analyzer.status
     val currentTrack: StateFlow<Track?> = playback.currentTrack
     val isPlaying: StateFlow<Boolean> = playback.isPlaying
@@ -616,6 +620,14 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun updateSettings(transform: (PlaybackSettings) -> PlaybackSettings) {
         repo.updateSettings(transform(repo.settings.value))
+    }
+
+    fun downloadVocalModel() {
+        moodApp.vocalModelStore.download()
+    }
+
+    fun cancelVocalModelDownload() {
+        moodApp.vocalModelStore.cancelDownload()
     }
 
     /** Text search plus mood search ("sad", "happy", "غمگین", ...). */

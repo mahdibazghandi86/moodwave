@@ -11,6 +11,7 @@ import com.moodwave.player.model.MoodDislike
 import com.moodwave.player.model.PlayEvent
 import com.moodwave.player.model.DeletedSong
 import com.moodwave.player.model.PlaybackSettings
+import com.moodwave.player.model.clampVocalGain
 import com.moodwave.player.model.playModeFromName
 import com.moodwave.player.model.PlaylistEntry
 import com.moodwave.player.model.TemporaryLike
@@ -595,7 +596,10 @@ class AppRepository(context: Context) {
                 eqEnabled = o.optBoolean("eqOn", false),
                 accent = o.optString("accent", "green"),
                 moodResetAtMs = o.optLong("moodResetAtMs", 0L),
-                playMode = playModeFromName(o.optString("playMode", "OFF"))
+                playMode = playModeFromName(o.optString("playMode", "OFF")),
+                vocalSeparationEnabled = o.optBoolean("vocalOn", false),
+                vocalGain = clampVocalGain(finite(o.optDouble("vocalGain", 1.0), 1.0).toFloat()),
+                musicGain = clampVocalGain(finite(o.optDouble("musicGain", 1.0), 1.0).toFloat())
             )
         }
         section(KEY_MIX) { raw ->
@@ -739,6 +743,9 @@ class AppRepository(context: Context) {
             .put("accent", s.accent)
             .put("moodResetAtMs", s.moodResetAtMs)
             .put("playMode", s.playMode.name)
+            .put("vocalOn", s.vocalSeparationEnabled)
+            .put("vocalGain", safeNumber(clampVocalGain(s.vocalGain)))
+            .put("musicGain", safeNumber(clampVocalGain(s.musicGain)))
     }
 
     private fun persistSets() {

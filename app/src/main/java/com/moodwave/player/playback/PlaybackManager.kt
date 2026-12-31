@@ -4,6 +4,13 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import com.moodwave.player.audio.separation.StemMixAudioProcessor
+import com.moodwave.player.audio.separation.VocalSeparationEngine
+import com.moodwave.player.model.clampVocalGain
+import com.moodwave.player.model.shouldUseStem
 import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -38,9 +45,30 @@ import kotlinx.coroutines.launch
  * a PLAY when a song starts, then COMPLETE, SKIP_EARLY or SKIP_LATE when the
  * song ends or is skipped.
  */
-class PlaybackManager(context: Context, private val repo: AppRepository) {
+class PlaybackManager(
+    context: Context,
+    private val repo: AppRepository,
+    val separationEngine: VocalSeparationEngine
+) {
     private val appContext = context.applicationContext
-    val player: ExoPlayer = ExoPlayer.Builder(appContext)
+    private val stemProcessor = StemMixAudioProcessor()
+    private var currentSettings = PlaybackSettings()
+    private var lastSeparationKey: String? = null
+    private val renderersFactory = object : DefaultRenderersFactory(appContext) {
+        override fun buildAudioSink(
+            context: Context,
+            enableFloatOutput: Boolean,
+            enableAudioTrackPlaybackParams: Boolean
+        ): AudioSink {
+            // Keeps the default speed/pitch and silence processors after the stem mixer.
+            return DefaultAudioSink.Builder(context)
+                .setEnableFloatOutput(false)
+                .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                .setAudioProcessors(arrayOf(stemProcessor))
+                .build()
+        }
+    }
+    val player: ExoPlayer = ExoPlayer.Builder(appContext, renderersFactory)
         .setAudioAttributes(
             AudioAttributes.Builder()
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -83,6 +111,9 @@ class PlaybackManager(context: Context, private val repo: AppRepository) {
     private var mediaController: MediaController? = null
 
     init {
+        separationEngine.onStemReady = {
+            scope.launch { runCatching { syncMediaItems() } }
+        }
         runCatching { effects.attach(player.audioSessionId) }
         scope.launch {
             repo.settings.collect { settings -> runCatching { applySettings(settings) } }
@@ -346,6 +377,63 @@ class PlaybackManager(context: Context, private val repo: AppRepository) {
         }
         effects.apply(settings)
         applyPlayMode(settings.playMode)
+        currentSettings = settings
+        stemProcessor.vocalGain = clampVocalGain(settings.vocalGain)
+        stemProcessor.musicGain = clampVocalGain(settings.musicGain)
+        runCatching { syncSeparation() }
+    }
+
+    /** Chooses the cached stem file only when separation is on, ready and valid. */
+    private fun mediaUri(track: Track): Uri {
+        val settings = currentSettings
+        val installed = separationEngine.modelStore.isInstalled()
+        val cacheValid = separationEngine.cache.hasValid(track)
+        return if (shouldUseStem(settings.vocalSeparationEnabled, installed, cacheValid)) {
+            Uri.fromFile(separationEngine.cache.fileFor(track))
+        } else {
+            Uri.parse(track.uri)
+        }
+    }
+
+    /** Starts or stops separation work for the current and next song when the need changes. */
+    private fun syncSeparation() {
+        val settings = currentSettings
+        val installed = separationEngine.modelStore.isInstalled()
+        val queueList = _queue.value
+        val index = player.currentMediaItemIndex
+        val current = queueList.getOrNull(index) ?: activeTrack
+        val next = queueList.getOrNull(index + 1)
+        val key = "${settings.vocalSeparationEnabled}|$installed|${current?.id}|${next?.id}|${queueList.size}"
+        if (key == lastSeparationKey) return
+        lastSeparationKey = key
+        separationEngine.updateWanted(settings.vocalSeparationEnabled, installed, current, next)
+        syncMediaItems()
+    }
+
+    /** Swaps queued media items between original audio and the cached stem WAV without stopping playback. */
+    private fun syncMediaItems() {
+        val count = player.mediaItemCount
+        if (count <= 0) return
+        val tracksById = _queue.value.associateBy { it.id.toString() }
+        val currentIndex = player.currentMediaItemIndex
+        val position = runCatching { player.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
+        val wasPlaying = player.isPlaying
+        for (i in 0 until count) {
+            val item = player.getMediaItemAt(i)
+            val track = tracksById[item.mediaId] ?: continue
+            val desired = mediaUri(track)
+            if (item.localConfiguration?.uri == desired) continue
+            runCatching {
+                if (i == currentIndex) {
+                    player.replaceMediaItem(i, toMediaItem(track))
+                    if (position > 0L) player.seekTo(i, position)
+                    if (player.playbackState == Player.STATE_IDLE) player.prepare()
+                    if (wasPlaying) player.play()
+                } else {
+                    player.replaceMediaItem(i, toMediaItem(track))
+                }
+            }
+        }
     }
 
     /** Applies shuffle or repeat one to ExoPlayer from the shared play mode. */
@@ -400,6 +488,7 @@ class PlaybackManager(context: Context, private val repo: AppRepository) {
             finishActive()
             startActive(track)
         }
+        runCatching { syncSeparation() }
 
         val playerDuration = player.duration
         val duration = playerDuration.takeIf { it > 0L && it != C.TIME_UNSET } ?: track.durationMs
@@ -485,7 +574,7 @@ class PlaybackManager(context: Context, private val repo: AppRepository) {
         }
         return MediaItem.Builder()
             .setMediaId(track.id.toString())
-            .setUri(track.uri)
+            .setUri(mediaUri(track))
             .setMediaMetadata(
                 MediaMetadata.Builder()
                     .setTitle(track.title)

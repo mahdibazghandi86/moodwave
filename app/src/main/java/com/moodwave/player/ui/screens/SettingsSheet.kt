@@ -19,8 +19,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -45,7 +48,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.moodwave.player.audio.separation.SeparationState
 import com.moodwave.player.model.EqualizerPresets
+import com.moodwave.player.model.ModelState
 import com.moodwave.player.model.Mood
 import com.moodwave.player.model.PlaybackSettings
 import com.moodwave.player.ui.PlayerViewModel
@@ -61,6 +66,8 @@ import kotlin.math.roundToInt
 @Composable
 fun SettingsSheet(viewModel: PlayerViewModel, onDismiss: () -> Unit) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val vocalModelStatus by viewModel.vocalModelStatus.collectAsStateWithLifecycle()
+    val separationStatus by viewModel.separationStatus.collectAsStateWithLifecycle()
     val currentTrack by viewModel.currentTrack.collectAsStateWithLifecycle()
     val moodOverrides by viewModel.moodOverrides.collectAsStateWithLifecycle()
     val trackTags by viewModel.trackTags.collectAsStateWithLifecycle()
@@ -231,6 +238,136 @@ fun SettingsSheet(viewModel: PlayerViewModel, onDismiss: () -> Unit) {
                 color = TextSecondary,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(top = 4.dp)
+            )
+            Spacer(Modifier.height(16.dp))
+
+            // ------------------------------------------------ vocal separation
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Vocal separation", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = if (settings.vocalSeparationEnabled) "On" else "Off",
+                        color = if (settings.vocalSeparationEnabled) SpotifyGreen else TextSecondary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Switch(
+                    checked = settings.vocalSeparationEnabled,
+                    onCheckedChange = { on ->
+                        viewModel.updateSettings { it.copy(vocalSeparationEnabled = on) }
+                    },
+                    colors = SwitchDefaults.colors(
+                        checkedTrackColor = SpotifyGreen,
+                        checkedThumbColor = Color.Black
+                    )
+                )
+            }
+            if (settings.vocalSeparationEnabled) {
+                val installed = vocalModelStatus.state == ModelState.INSTALLED
+                when (vocalModelStatus.state) {
+                    ModelState.INSTALLED -> {
+                        val statusText = when (separationStatus.state) {
+                            SeparationState.PREPARING ->
+                                "Preparing current song… ${(separationStatus.progress * 100f).roundToInt()}%"
+                            SeparationState.ERROR -> "Separation failed for this song; playing the original"
+                            else -> "Ready"
+                        }
+                        Text(
+                            text = statusText,
+                            color = if (separationStatus.state == SeparationState.ERROR) TextSecondary else SpotifyGreen,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                    }
+                    ModelState.DOWNLOADING -> {
+                        Text(
+                            text = "Downloading model… ${(vocalModelStatus.progress * 100f).roundToInt()}%",
+                            color = SpotifyGreen,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        LinearProgressIndicator(
+                            progress = { vocalModelStatus.progress },
+                            color = SpotifyGreen,
+                            trackColor = Color(0xFF3E3E3E),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        TextButton(onClick = { viewModel.cancelVocalModelDownload() }) {
+                            Text("Cancel", color = TextSecondary)
+                        }
+                    }
+                    ModelState.VERIFYING -> Text(
+                        text = "Checking model…",
+                        color = SpotifyGreen,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                    ModelState.ERROR -> {
+                        Text(
+                            text = vocalModelStatus.message.ifBlank { "Download failed" },
+                            color = TextSecondary,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Button(
+                            onClick = { viewModel.downloadVocalModel() },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = SpotifyGreen,
+                                contentColor = Color.Black
+                            )
+                        ) { Text("Try again") }
+                    }
+                    ModelState.NOT_INSTALLED -> {
+                        Text(
+                            text = "Model not installed · 66.8 MB",
+                            color = TextSecondary,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Button(
+                            onClick = { viewModel.downloadVocalModel() },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = SpotifyGreen,
+                                contentColor = Color.Black
+                            )
+                        ) { Text("Download model") }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                SettingHeader("Vocal", "${(settings.vocalGain * 100f).roundToInt()}%")
+                Slider(
+                    value = settings.vocalGain,
+                    onValueChange = { v -> viewModel.updateSettings { it.copy(vocalGain = v) } },
+                    valueRange = 0f..1f,
+                    enabled = installed,
+                    colors = greenSliderColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                SettingHeader("Music", "${(settings.musicGain * 100f).roundToInt()}%")
+                Slider(
+                    value = settings.musicGain,
+                    onValueChange = { v -> viewModel.updateSettings { it.copy(musicGain = v) } },
+                    valueRange = 0f..1f,
+                    enabled = installed,
+                    colors = greenSliderColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    text = "When on, the current song is separated on the phone. Sliders apply to the prepared song. With the switch off, playback is the original file.",
+                    color = TextSecondary,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+            Text(
+                text = "Model: UVR-MDX-NET-Voc_FT (Anjok07 & aufr33, MIT) · MDX-Net (KUIELab, MIT) · ONNX Runtime (MIT). The model is downloaded once from the internet and then works offline.",
+                color = TextSecondary,
+                fontSize = 11.sp,
+                modifier = Modifier.padding(top = 6.dp)
             )
             Spacer(Modifier.height(16.dp))
 
