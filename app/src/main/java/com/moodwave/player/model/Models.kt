@@ -502,6 +502,61 @@ object PlayModeRules {
         return listOf(current) + rest
     }
 
+    /**
+     * Media indices in the order the queue page must show. In shuffle mode this
+     * is the same order the player uses; otherwise it is the normal list order.
+     * A missing or broken shuffle order falls back to the normal order.
+     */
+    fun visibleOrder(size: Int, mode: PlayMode, order: List<Int>): List<Int> {
+        if (size <= 0) return emptyList()
+        val normal = (0 until size).toList()
+        if (mode != PlayMode.SHUFFLE) return normal
+        if (order.size != size || order.toSet() != normal.toSet()) return normal
+        return order
+    }
+
+    /** Media index for a row position in the visible queue, or null when out of range. */
+    fun mediaIndexForVisiblePosition(
+        size: Int,
+        mode: PlayMode,
+        order: List<Int>,
+        position: Int
+    ): Int? = visibleOrder(size, mode, order).getOrNull(position)
+
+    /** Removes deleted media indices from a shuffle order and shifts the rest down. */
+    fun removeFromShuffleOrder(order: List<Int>, removed: Set<Int>): List<Int> {
+        if (removed.isEmpty()) return order
+        return order
+            .filter { it !in removed }
+            .map { old -> old - removed.count { it < old } }
+    }
+
+    /** Keeps the existing shuffle order and places shuffled new songs after it. */
+    fun appendToShuffleOrder(
+        order: List<Int>,
+        oldSize: Int,
+        newSize: Int,
+        random: Random = Random.Default
+    ): List<Int> {
+        if (newSize <= oldSize) return order
+        val oldNormal = (0 until oldSize).toList()
+        val base = if (oldSize == 0) {
+            emptyList()
+        } else if (order.size == oldSize && order.toSet() == oldNormal.toSet()) {
+            order
+        } else {
+            return shuffleOrder(newSize, 0, random)
+        }
+        val added = (oldSize until newSize).toMutableList()
+        for (i in added.lastIndex downTo 1) {
+            val j = random.nextInt(i + 1)
+            val swap = added[i]
+            added[i] = added[j]
+            added[j] = swap
+        }
+        return base + added
+    }
+
     /** Index of the next song for the mode, or null when the queue has no next song. */
     fun nextIndex(mode: PlayMode, currentIndex: Int, size: Int, order: List<Int>): Int? {
         if (size <= 0) return null

@@ -168,6 +168,116 @@ class PlayModeTest {
         assertEquals(2, PlayModeRules.nextIndex(PlayMode.SHUFFLE, 1, 3, order))
     }
 
+    // -------------------------------------------------------------- visible queue
+
+    @Test
+    fun visibleQueueUsesShuffleOrderOnlyInShuffleMode() {
+        val order = listOf(2, 0, 3, 1)
+        assertEquals(order, PlayModeRules.visibleOrder(4, PlayMode.SHUFFLE, order))
+        assertEquals(listOf(0, 1, 2, 3), PlayModeRules.visibleOrder(4, PlayMode.OFF, order))
+        assertEquals(listOf(0, 1, 2, 3), PlayModeRules.visibleOrder(4, PlayMode.REPEAT_ONE, order))
+        // Missing or broken shuffle data falls back to the normal order.
+        assertEquals(listOf(0, 1, 2), PlayModeRules.visibleOrder(3, PlayMode.SHUFFLE, listOf(2, 0)))
+        assertEquals(listOf(0, 1, 2), PlayModeRules.visibleOrder(3, PlayMode.SHUFFLE, listOf(0, 0, 1)))
+        assertTrue(PlayModeRules.visibleOrder(0, PlayMode.SHUFFLE, emptyList()).isEmpty())
+    }
+
+    @Test
+    fun visibleShuffleQueueMatchesTheRealPlayOrder() {
+        val songs = listOf("A", "B", "C", "D")
+        val order = listOf(2, 0, 3, 1)
+        val visible = PlayModeRules.visibleOrder(songs.size, PlayMode.SHUFFLE, order).map { songs[it] }
+        assertEquals(listOf("C", "A", "D", "B"), visible)
+        assertEquals("current is first in this shuffled queue", "C", visible.first())
+    }
+
+    @Test
+    fun togglingShuffleOffAndOnSyncsTheVisibleQueueImmediately() {
+        val size = 5
+        var mode = PlayMode.OFF
+        var order = emptyList<Int>()
+        assertEquals(listOf(0, 1, 2, 3, 4), PlayModeRules.visibleOrder(size, mode, order))
+        // Switch shuffle on while song 2 is playing.
+        mode = PlayMode.SHUFFLE
+        order = PlayModeRules.shuffleOrder(size, currentIndex = 2, random = Random(9))
+        assertEquals(order, PlayModeRules.visibleOrder(size, mode, order))
+        assertEquals(2, PlayModeRules.visibleOrder(size, mode, order).first())
+        // Switch shuffle off: the normal library order comes back at once.
+        mode = PlayMode.OFF
+        assertEquals(listOf(0, 1, 2, 3, 4), PlayModeRules.visibleOrder(size, mode, order))
+        // Switch on again: the player gets a new order and the page shows it.
+        mode = PlayMode.SHUFFLE
+        order = PlayModeRules.shuffleOrder(size, currentIndex = 4, random = Random(10))
+        assertEquals(order, PlayModeRules.visibleOrder(size, mode, order))
+        assertEquals(4, PlayModeRules.visibleOrder(size, mode, order).first())
+    }
+
+    @Test
+    fun nextAndPreviousFollowTheVisibleShuffleOrder() {
+        val order = listOf(2, 0, 3, 1)
+        val visible = PlayModeRules.visibleOrder(4, PlayMode.SHUFFLE, order)
+        assertEquals(0, PlayModeRules.nextIndex(PlayMode.SHUFFLE, visible[0], 4, visible))
+        assertEquals(3, PlayModeRules.nextIndex(PlayMode.SHUFFLE, visible[1], 4, visible))
+        assertEquals(1, PlayModeRules.nextIndex(PlayMode.SHUFFLE, visible[2], 4, visible))
+        assertNull(PlayModeRules.nextIndex(PlayMode.SHUFFLE, visible[3], 4, visible))
+        assertEquals(2, PlayModeRules.previousIndex(PlayMode.SHUFFLE, visible[1], 4, visible))
+        assertEquals(0, PlayModeRules.previousIndex(PlayMode.SHUFFLE, visible[2], 4, visible))
+        assertEquals(3, PlayModeRules.previousIndex(PlayMode.SHUFFLE, visible[3], 4, visible))
+        assertNull(PlayModeRules.previousIndex(PlayMode.SHUFFLE, visible[0], 4, visible))
+    }
+
+    @Test
+    fun repeatOneDoesNotReorderTheVisibleQueue() {
+        val order = listOf(2, 0, 3, 1)
+        val visible = PlayModeRules.visibleOrder(4, PlayMode.REPEAT_ONE, order)
+        assertEquals(listOf(0, 1, 2, 3), visible)
+        val current = visible[1]
+        assertEquals(current, PlayModeRules.nextIndex(PlayMode.REPEAT_ONE, current, 4, visible))
+        assertEquals(current, PlayModeRules.previousIndex(PlayMode.REPEAT_ONE, current, 4, visible))
+    }
+
+    @Test
+    fun tappingAVisibleShuffleRowMapsToItsRealMediaIndex() {
+        val order = listOf(2, 0, 3, 1)
+        assertEquals(2, PlayModeRules.mediaIndexForVisiblePosition(4, PlayMode.SHUFFLE, order, 0))
+        assertEquals(0, PlayModeRules.mediaIndexForVisiblePosition(4, PlayMode.SHUFFLE, order, 1))
+        assertEquals(3, PlayModeRules.mediaIndexForVisiblePosition(4, PlayMode.SHUFFLE, order, 2))
+        assertEquals(1, PlayModeRules.mediaIndexForVisiblePosition(4, PlayMode.SHUFFLE, order, 3))
+        assertEquals(2, PlayModeRules.mediaIndexForVisiblePosition(4, PlayMode.OFF, order, 2))
+        assertNull(PlayModeRules.mediaIndexForVisiblePosition(4, PlayMode.SHUFFLE, order, 4))
+    }
+
+    @Test
+    fun removingAndAppendingSongsKeepsTheShuffleQueueValid() {
+        val oldOrder = listOf(3, 0, 2, 1)
+        val afterRemove = PlayModeRules.removeFromShuffleOrder(oldOrder, setOf(0))
+        assertEquals(listOf(2, 1, 0), afterRemove)
+        assertEquals((0 until 3).toSet(), afterRemove.toSet())
+
+        val appended = PlayModeRules.appendToShuffleOrder(afterRemove, 3, 5, Random(7))
+        assertEquals(5, appended.size)
+        assertEquals((0 until 5).toSet(), appended.toSet())
+        assertEquals("old order stays at the front", afterRemove, appended.take(3))
+        assertEquals("new songs are placed after the old order", setOf(3, 4), appended.drop(3).toSet())
+        assertEquals(appended, PlayModeRules.visibleOrder(5, PlayMode.SHUFFLE, appended))
+    }
+
+    @Test
+    fun shuffleOrderAfterRemovalStillCoversEveryRemainingSong() {
+        val old = PlayModeRules.shuffleOrder(6, currentIndex = 2, random = Random(3))
+        val updated = PlayModeRules.removeFromShuffleOrder(old, setOf(2, 5))
+        assertEquals(4, updated.size)
+        assertEquals((0 until 4).toSet(), updated.toSet())
+        val played = ArrayList<Int>()
+        var current: Int? = updated.first()
+        while (current != null) {
+            played.add(current)
+            current = PlayModeRules.nextIndex(PlayMode.SHUFFLE, current, 4, updated)
+        }
+        assertEquals(4, played.size)
+        assertEquals((0 until 4).toSet(), played.toSet())
+    }
+
     // -------------------------------------------------------------- saved value
 
     @Test

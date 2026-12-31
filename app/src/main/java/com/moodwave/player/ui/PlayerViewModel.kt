@@ -447,8 +447,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun playQueueAt(index: Int) {
-        val q = playback.queue.value
-        if (index in q.indices) playback.playTracks(q, index)
+        // The queue page shows the real play order; resolve the row to its media item.
+        playback.playQueuePosition(index)
     }
 
     /** The mood a dislike belongs to: the smart mix mood, or the playing song's mood. */

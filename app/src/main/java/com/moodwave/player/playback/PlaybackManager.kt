@@ -83,8 +83,12 @@ class PlaybackManager(
     private val effects = AudioEffectsController()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+    /** Canonical media-item order; matches ExoPlayer's media item indices. */
     private val _queue = MutableStateFlow<List<Track>>(emptyList())
-    val queue: StateFlow<List<Track>> = _queue
+    private val _visibleQueue = MutableStateFlow<List<Track>>(emptyList())
+
+    /** Real play order shown in the queue page (shuffle order while shuffle is on). */
+    val queue: StateFlow<List<Track>> = _visibleQueue
 
     private val _currentTrack = MutableStateFlow<Track?>(null)
     val currentTrack: StateFlow<Track?> = _currentTrack
@@ -203,8 +207,10 @@ class PlaybackManager(
         activeTrack = null
         activeFinalized = true
         endedHandled = false
+        if (playMode != PlayMode.SHUFFLE) shuffleOrder = emptyList()
         player.setMediaItems(tracks.map { toMediaItem(it) }, safeIndex, 0L)
         if (playMode == PlayMode.SHUFFLE) applyShuffleOrder(tracks.size, safeIndex)
+        else refreshVisibleQueue()
         player.prepare()
         ensurePlaybackService()
         player.play()
@@ -282,11 +288,32 @@ class PlaybackManager(
 
     fun appendTracks(tracks: List<Track>) {
         if (tracks.isEmpty()) return
+        val oldSize = _queue.value.size
         _queue.value = _queue.value + tracks
         player.addMediaItems(tracks.map { toMediaItem(it) })
         if (playMode == PlayMode.SHUFFLE) {
-            applyShuffleOrder(_queue.value.size, player.currentMediaItemIndex)
+            shuffleOrder = PlayModeRules.appendToShuffleOrder(
+                shuffleOrder,
+                oldSize,
+                _queue.value.size
+            )
+            applyShuffleOrderToPlayer()
+            refreshVisibleQueue()
+        } else {
+            refreshVisibleQueue()
         }
+    }
+
+    /** Plays the song at [position] in the visible queue order. */
+    fun playQueuePosition(position: Int) {
+        val mediaIndex = PlayModeRules.mediaIndexForVisiblePosition(
+            _queue.value.size,
+            playMode,
+            shuffleOrder,
+            position
+        ) ?: return
+        if (mediaIndex !in _queue.value.indices) return
+        playTracks(_queue.value, mediaIndex)
     }
 
     /**
@@ -313,6 +340,8 @@ class PlaybackManager(
         _queue.value = prefix + tail
         if (playMode == PlayMode.SHUFFLE) {
             applyShuffleOrder(_queue.value.size, player.currentMediaItemIndex)
+        } else {
+            refreshVisibleQueue()
         }
     }
 
@@ -328,6 +357,11 @@ class PlaybackManager(
         val currentIndex = player.currentMediaItemIndex
         val currentId = queue.getOrNull(currentIndex)?.id
         val currentRemoved = currentId != null && currentId in ids
+        val removedIndices = queue.indices.filter { queue[it].id in ids }.toSet()
+        val oldShuffleOrder = shuffleOrder
+        val newShuffleOrder = if (playMode == PlayMode.SHUFFLE) {
+            PlayModeRules.removeFromShuffleOrder(oldShuffleOrder, removedIndices)
+        } else emptyList()
         // Remove from the back so earlier indices stay valid.
         for (i in queue.indices.reversed()) {
             if (queue[i].id in ids && i < player.mediaItemCount) {
@@ -339,7 +373,12 @@ class PlaybackManager(
             syncPosition()
             finishActive()
             if (player.mediaItemCount > 0) {
-                val nextIndex = currentIndex.coerceAtMost(player.mediaItemCount - 1)
+                val nextIndex = nextIndexAfterRemoval(
+                    queue.size,
+                    currentIndex,
+                    removedIndices,
+                    oldShuffleOrder
+                ).coerceAtMost(player.mediaItemCount - 1)
                 player.seekTo(nextIndex, 0L)
                 player.play()
             } else {
@@ -347,6 +386,50 @@ class PlaybackManager(
                 _currentTrack.value = null
             }
         }
+        if (playMode == PlayMode.SHUFFLE) {
+            val newSize = _queue.value.size
+            val valid = newShuffleOrder.size == newSize &&
+                newShuffleOrder.toSet() == (0 until newSize).toSet()
+            if (valid) {
+                shuffleOrder = newShuffleOrder
+                if (newSize > 0) applyShuffleOrderToPlayer()
+            } else if (newSize > 0) {
+                applyShuffleOrder(newSize, player.currentMediaItemIndex)
+                return
+            } else {
+                shuffleOrder = emptyList()
+            }
+        }
+        refreshVisibleQueue()
+    }
+
+    /** Chooses the next media item when the playing song is deleted. */
+    private fun nextIndexAfterRemoval(
+        oldSize: Int,
+        currentIndex: Int,
+        removed: Set<Int>,
+        oldShuffleOrder: List<Int>
+    ): Int {
+        val newSize = oldSize - removed.size
+        if (newSize <= 0) return 0
+        if (playMode != PlayMode.SHUFFLE) {
+            return currentIndex.coerceAtMost(newSize - 1)
+        }
+        val order = PlayModeRules.visibleOrder(oldSize, PlayMode.SHUFFLE, oldShuffleOrder)
+        val pos = order.indexOf(currentIndex)
+        if (pos >= 0) {
+            for (i in pos + 1 until order.size) {
+                if (order[i] !in removed) {
+                    return order[i] - removed.count { it < order[i] }
+                }
+            }
+            for (i in pos - 1 downTo 0) {
+                if (order[i] !in removed) {
+                    return order[i] - removed.count { it < order[i] }
+                }
+            }
+        }
+        return currentIndex.coerceAtMost(newSize - 1)
     }
 
     /**
@@ -362,6 +445,7 @@ class PlaybackManager(
         player.replaceMediaItem(index, toMediaItem(track))
         if (isCurrent && position > 0L) player.seekTo(position)
         _queue.value = _queue.value.toMutableList().also { it[index] = track }
+        refreshVisibleQueue()
         if (isCurrent) {
             activeTrack = track
             _currentTrack.value = track
@@ -480,8 +564,14 @@ class PlaybackManager(
             }
             player.shuffleModeEnabled = mode == PlayMode.SHUFFLE
         }
-        if (mode == PlayMode.SHUFFLE && (!wasShuffle || shuffleOrder.size != player.mediaItemCount)) {
-            applyShuffleOrder(player.mediaItemCount, player.currentMediaItemIndex)
+        if (mode == PlayMode.SHUFFLE) {
+            if (!wasShuffle || shuffleOrder.size != player.mediaItemCount) {
+                applyShuffleOrder(player.mediaItemCount, player.currentMediaItemIndex)
+            } else {
+                refreshVisibleQueue()
+            }
+        } else {
+            refreshVisibleQueue()
         }
     }
 
@@ -489,12 +579,28 @@ class PlaybackManager(
     private fun applyShuffleOrder(count: Int, current: Int) {
         if (count <= 0) {
             shuffleOrder = emptyList()
+            refreshVisibleQueue()
             return
         }
         val index = current.coerceIn(0, count - 1)
         shuffleOrder = PlayModeRules.shuffleOrder(count, index)
+        applyShuffleOrderToPlayer()
+        refreshVisibleQueue()
+    }
+
+    /** Gives the player the same order that the queue page shows. */
+    private fun applyShuffleOrderToPlayer() {
+        if (shuffleOrder.isEmpty()) return
         val order = ShuffleOrder.DefaultShuffleOrder(shuffleOrder.toIntArray(), System.nanoTime())
         runCatching { player.setShuffleOrder(order) }
+            .onFailure { Diagnostics.error(TAG, "Could not set shuffle order", it) }
+    }
+
+    /** Recomputes the visible queue from the player's current play order. */
+    private fun refreshVisibleQueue() {
+        val media = _queue.value
+        val order = PlayModeRules.visibleOrder(media.size, playMode, shuffleOrder)
+        _visibleQueue.value = order.mapNotNull { media.getOrNull(it) }
     }
 
     /** Starts the song at [index] from the beginning and records a new play. */
