@@ -1,0 +1,27 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(moodwave_whisper C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+set(WHISPER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(WHISPER_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(WHISPER_BUILD_SERVER OFF CACHE BOOL "" FORCE)
+set(WHISPER_ALL_WARNINGS OFF CACHE BOOL "" FORCE)
+set(WHISPER_ALL_WARNINGS_3RD_PARTY OFF CACHE BOOL "" FORCE)
+set(WHISPER_FATAL_WARNINGS OFF CACHE BOOL "" FORCE)
+set(WHISPER_BUILD_IS_DEV OFF CACHE BOOL "" FORCE)
+set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
+set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
+set(GGML_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(GGML_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(GGML_CCACHE OFF CACHE BOOL "" FORCE)
+
+add_subdirectory(whisper.cpp EXCLUDE_FROM_ALL)
+
+add_library(moodwave_whisper SHARED whisper_jni.cpp)
+target_include_directories(moodwave_whisper PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/whisper.cpp/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/whisper.cpp/ggml/include
+)
+target_link_libraries(moodwave_whisper PRIVATE whisper log)

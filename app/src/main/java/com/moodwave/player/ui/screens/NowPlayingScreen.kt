@@ -28,6 +28,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RepeatOne
@@ -63,6 +64,7 @@ import com.moodwave.player.audio.HeuristicFeatures
 import com.moodwave.player.model.PlayMode
 import com.moodwave.player.ui.PlayerViewModel
 import com.moodwave.player.ui.components.AlbumArt
+import com.moodwave.player.ui.components.LyricsSheet
 import com.moodwave.player.ui.components.TrackRow
 import com.moodwave.player.ui.components.formatTime
 import com.moodwave.player.ui.theme.SpotifyGreen
@@ -87,7 +89,6 @@ fun NowPlayingScreen(viewModel: PlayerViewModel, onClose: () -> Unit) {
     val smartQueue by viewModel.smartQueueState.collectAsStateWithLifecycle()
     val features by viewModel.features.collectAsStateWithLifecycle()
     val moodOverrides by viewModel.moodOverrides.collectAsStateWithLifecycle()
-    val lyrics by viewModel.lyrics.collectAsStateWithLifecycle()
     val tracks by viewModel.tracks.collectAsStateWithLifecycle()
     val queue by viewModel.queue.collectAsStateWithLifecycle()
     val current = track ?: return
@@ -115,7 +116,6 @@ fun NowPlayingScreen(viewModel: PlayerViewModel, onClose: () -> Unit) {
     val speedInfo = speedLabel(settings)
     val isSmart = smartQueue
     val queueLabel = remember(queue, features, smartQueue, mix) { viewModel.queueLabel() }
-    val lyric = lyrics[current.id]
     val pagerState = rememberPagerState(initialPage = 0) { 3 }
 
     Box(
@@ -191,7 +191,7 @@ fun NowPlayingScreen(viewModel: PlayerViewModel, onClose: () -> Unit) {
                         disliked = disliked,
                         isSmart = isSmart,
                         speedInfo = speedInfo,
-                        hasLyric = lyric != null,
+                        lyricsOpen = showLyrics,
                         playMode = settings.playMode,
                         onLove = { viewModel.addLike(current.id) },
                         onSignal = { viewModel.toggleSignal(current.id) },
@@ -223,22 +223,8 @@ fun NowPlayingScreen(viewModel: PlayerViewModel, onClose: () -> Unit) {
         SettingsSheet(viewModel = viewModel, onDismiss = { showSettings = false })
     }
 
-    if (showLyrics && lyric != null) {
-        AlertDialog(
-            onDismissRequest = { showLyrics = false },
-            containerColor = Color(0xFF1E1E1E),
-            title = { Text(current.title, color = Color.White) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text(lyric, color = Color.White, fontSize = 14.sp)
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showLyrics = false }) {
-                    Text("Close", color = SpotifyGreen)
-                }
-            }
-        )
+    if (showLyrics) {
+        LyricsSheet(viewModel = viewModel, track = current, onDismiss = { showLyrics = false })
     }
 }
 
@@ -260,7 +246,7 @@ private fun PlayerPage(
     disliked: Boolean,
     isSmart: Boolean,
     speedInfo: String,
-    hasLyric: Boolean,
+    lyricsOpen: Boolean,
     onLove: () -> Unit,
     onSignal: () -> Unit,
     onLyrics: () -> Unit,
@@ -374,24 +360,24 @@ private fun PlayerPage(
                         .clip(RoundedCornerShape(50))
                         .background(Color.White.copy(alpha = 0.16f))
                         .clickable { onSettings() }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
                 ) {
-                    Text(speedInfo, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Text(speedInfo, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                 }
             } else {
-                Spacer(Modifier.width(64.dp))
+                Spacer(Modifier.width(40.dp))
             }
-            IconButton(onClick = { viewModel.playback.previous() }, modifier = Modifier.size(56.dp)) {
+            IconButton(onClick = { viewModel.playback.previous() }, modifier = Modifier.size(46.dp)) {
                 Icon(
                     imageVector = Icons.Default.SkipPrevious,
                     contentDescription = "Previous",
                     tint = Color.White,
-                    modifier = Modifier.size(38.dp)
+                    modifier = Modifier.size(32.dp)
                 )
             }
             Box(
                 modifier = Modifier
-                    .size(64.dp)
+                    .size(58.dp)
                     .clip(CircleShape)
                     .background(Color.White)
                     .clickable { viewModel.playback.togglePlayPause() },
@@ -401,20 +387,29 @@ private fun PlayerPage(
                     imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                     contentDescription = if (isPlaying) "Pause" else "Play",
                     tint = Color.Black,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(32.dp)
                 )
             }
-            IconButton(onClick = { viewModel.playback.next() }, modifier = Modifier.size(56.dp)) {
+            IconButton(onClick = { viewModel.playback.next() }, modifier = Modifier.size(46.dp)) {
                 Icon(
                     imageVector = Icons.Default.SkipNext,
                     contentDescription = "Next",
                     tint = Color.White,
-                    modifier = Modifier.size(38.dp)
+                    modifier = Modifier.size(32.dp)
+                )
+            }
+            // Lyrics button on the right side of the play/pause row, next to the play mode button.
+            IconButton(onClick = onLyrics, modifier = Modifier.size(44.dp)) {
+                Icon(
+                    imageVector = Icons.Default.Lyrics,
+                    contentDescription = "Lyrics",
+                    tint = if (lyricsOpen) SpotifyGreen else Color.White,
+                    modifier = Modifier.size(24.dp)
                 )
             }
             // Play mode button in the right corner, in line with play/pause and
             // the same margin as the controls above it.
-            IconButton(onClick = onPlayMode, modifier = Modifier.size(56.dp)) {
+            IconButton(onClick = onPlayMode, modifier = Modifier.size(44.dp)) {
                 Icon(
                     imageVector = when (playMode) {
                         PlayMode.OFF, PlayMode.SHUFFLE -> Icons.Default.Shuffle
@@ -426,30 +421,11 @@ private fun PlayerPage(
                         PlayMode.REPEAT_ONE -> "Repeat one. Tap to turn off"
                     },
                     tint = if (playMode.isActive) SpotifyGreen else Color.White,
-                    modifier = Modifier.size(26.dp)
+                    modifier = Modifier.size(24.dp)
                 )
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (hasLyric) {
-                Text(
-                    text = "Lyrics",
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(Color.White.copy(alpha = 0.16f))
-                        .clickable { onLyrics() }
-                        .padding(horizontal = 14.dp, vertical = 6.dp)
-                )
-            }
-        }
         Spacer(Modifier.height(10.dp))
         Text(
             text = "Swipe left for the queue · swipe again for similar songs",

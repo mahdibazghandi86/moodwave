@@ -50,7 +50,11 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.moodwave.player.audio.separation.SeparationState
 import com.moodwave.player.model.EqualizerPresets
+import com.moodwave.player.model.ExtractionState
 import com.moodwave.player.model.ModelState
+import com.moodwave.player.model.WHISPER_MODEL_LABEL
+import com.moodwave.player.model.lyricsSourceLabel
+import com.moodwave.player.model.resolveLyrics
 import com.moodwave.player.model.Mood
 import com.moodwave.player.model.PlaybackSettings
 import com.moodwave.player.ui.PlayerViewModel
@@ -68,6 +72,9 @@ fun SettingsSheet(viewModel: PlayerViewModel, onDismiss: () -> Unit) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val vocalModelStatus by viewModel.vocalModelStatus.collectAsStateWithLifecycle()
     val separationStatus by viewModel.separationStatus.collectAsStateWithLifecycle()
+    val whisperModelStatus by viewModel.whisperModelStatus.collectAsStateWithLifecycle()
+    val extractionStatus by viewModel.lyricsExtractionStatus.collectAsStateWithLifecycle()
+    val lyricDocs by viewModel.lyricDocs.collectAsStateWithLifecycle()
     val currentTrack by viewModel.currentTrack.collectAsStateWithLifecycle()
     val moodOverrides by viewModel.moodOverrides.collectAsStateWithLifecycle()
     val trackTags by viewModel.trackTags.collectAsStateWithLifecycle()
@@ -369,6 +376,146 @@ fun SettingsSheet(viewModel: PlayerViewModel, onDismiss: () -> Unit) {
                 fontSize = 11.sp,
                 modifier = Modifier.padding(top = 6.dp)
             )
+            Spacer(Modifier.height(20.dp))
+
+            // ------------------------------------------------------------ lyrics
+            Text("Lyrics", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            val lyricSource = current?.let {
+                resolveLyrics(lyrics[it.id], lyricDocs[it.id]).source
+            }.orEmpty()
+            Text(
+                text = when {
+                    current == null -> "Play a song to extract its lyrics."
+                    lyricSource.isBlank() -> "No lyrics saved for this song yet."
+                    else -> "Current source: ${lyricsSourceLabel(lyricSource)}"
+                },
+                color = if (lyricSource.isNotBlank()) SpotifyGreen else TextSecondary,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+            Spacer(Modifier.height(6.dp))
+            when (whisperModelStatus.state) {
+                ModelState.INSTALLED -> Text(
+                    text = "Whisper model ready (base, multilingual)",
+                    color = SpotifyGreen,
+                    fontSize = 13.sp
+                )
+                ModelState.DOWNLOADING -> {
+                    Text(
+                        text = "Downloading Whisper model… ${(whisperModelStatus.progress * 100f).roundToInt()}%",
+                        color = SpotifyGreen,
+                        fontSize = 13.sp
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    LinearProgressIndicator(
+                        progress = { whisperModelStatus.progress },
+                        color = SpotifyGreen,
+                        trackColor = Color(0xFF3E3E3E),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    TextButton(onClick = { viewModel.cancelWhisperModelDownload() }) {
+                        Text("Cancel", color = TextSecondary)
+                    }
+                }
+                ModelState.VERIFYING -> Text(
+                    text = "Checking Whisper model…",
+                    color = SpotifyGreen,
+                    fontSize = 13.sp
+                )
+                ModelState.ERROR -> {
+                    Text(
+                        text = whisperModelStatus.message.ifBlank { "Download failed" },
+                        color = TextSecondary,
+                        fontSize = 12.sp
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Button(
+                        onClick = { viewModel.downloadWhisperModel() },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = SpotifyGreen,
+                            contentColor = Color.Black
+                        )
+                    ) { Text("Try again") }
+                }
+                ModelState.NOT_INSTALLED -> {
+                    Text(
+                        text = "Model not installed · $WHISPER_MODEL_LABEL",
+                        color = TextSecondary,
+                        fontSize = 12.sp
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Button(
+                        onClick = { viewModel.downloadWhisperModel() },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = SpotifyGreen,
+                            contentColor = Color.Black
+                        )
+                    ) { Text("Download model") }
+                }
+            }
+            if (current != null) {
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = { viewModel.extractLyricsForCurrent() },
+                    enabled = whisperModelStatus.state == ModelState.INSTALLED && !extractionStatus.busy,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SpotifyGreen,
+                        contentColor = Color.Black
+                    )
+                ) { Text("Extract lyrics for current song") }
+                if (extractionStatus.busy) {
+                    val progress = extractionStatus.progress
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = when (extractionStatus.state) {
+                            ExtractionState.PREPARING -> "Preparing audio…"
+                            else -> "Transcribing… ${(progress * 100f).roundToInt()}%"
+                        },
+                        color = SpotifyGreen,
+                        fontSize = 13.sp
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    LinearProgressIndicator(
+                        progress = { if (progress > 0f) progress else 0f },
+                        color = SpotifyGreen,
+                        trackColor = Color(0xFF3E3E3E),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    TextButton(onClick = { viewModel.cancelLyricsExtraction() }) {
+                        Text("Cancel", color = TextSecondary)
+                    }
+                } else if (extractionStatus.trackId == current.id &&
+                    extractionStatus.state == ExtractionState.ERROR && extractionStatus.message.isNotBlank()
+                ) {
+                    Text(
+                        text = extractionStatus.message,
+                        color = TextSecondary,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                } else if (extractionStatus.trackId == current.id && extractionStatus.state == ExtractionState.DONE) {
+                    Text(
+                        text = "Lyrics saved",
+                        color = SpotifyGreen,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+                if (whisperModelStatus.state != ModelState.INSTALLED) {
+                    Text(
+                        text = "Download the Whisper model to enable extraction.",
+                        color = TextSecondary,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+                Text(
+                    text = "Whisper (base, multilingual) runs on the phone and works offline. A cached vocal stem is used when available; otherwise the song's original audio. Extraction runs one song at a time.",
+                    color = TextSecondary,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            }
             Spacer(Modifier.height(16.dp))
 
             // --------------------------------------------------------- volume

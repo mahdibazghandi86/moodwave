@@ -1,4 +1,17 @@
-# Moodwave third-party notices — vocal separation
+# Moodwave third-party notices — vocal separation and lyrics
+
+## Whisper / whisper.cpp (lyrics extraction)
+
+- **OpenAI Whisper** code and model weights: MIT License. Copyright OpenAI.
+- **whisper.cpp** (v1.9.6, https://github.com/ggml-org/whisper.cpp): MIT License. Copyright Georgi Gerganov and contributors. Included in `app/src/main/cpp/whisper.cpp` (source only; no model weights).
+- **ggml** (part of whisper.cpp): MIT License.
+- Model **ggml-base-q5_1.bin** (multilingual, includes Persian; 59,707,625 bytes, SHA-256 `f7281981ea64b4a35ef015429ccde6a35b6f8a0b576898f78743859120c3e8a4`) is downloaded on request from https://huggingface.co/ggerganov/whisper.cpp, not bundled in the APK. Size and SHA-256 are checked before use.
+
+## LRCLIB (online lyrics lookup)
+
+- https://lrclib.net provides free lyrics lookup without an API key. The app sends only title, artist, album and duration when the user taps "Search online (LRCLIB)"; no audio is uploaded.
+- Lyrics texts belong to their authors; lookup results are cached locally for personal display.
+- LRCLIB coverage for Persian songs is limited. This is a best-effort optional service, not a source of the app's own content.
 
 ## Model: UVR-MDX-NET-Voc_FT.onnx
 

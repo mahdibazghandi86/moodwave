@@ -6,7 +6,11 @@ import androidx.lifecycle.viewModelScope
 import com.moodwave.player.MoodwaveApp
 import com.moodwave.player.audio.AnalysisStatus
 import com.moodwave.player.audio.HeuristicFeatures
+import com.moodwave.player.audio.lyrics.LyricsTagReader
 import com.moodwave.player.audio.separation.SeparationStatus
+import com.moodwave.player.model.ExtractionStatus
+import com.moodwave.player.model.LyricActionStatus
+import com.moodwave.player.model.LyricsDoc
 import com.moodwave.player.model.VocalModelStatus
 import com.moodwave.player.data.MusicLibrary
 import com.moodwave.player.model.AudioFeatures
@@ -57,6 +61,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     val dislikes: StateFlow<Map<Long, MoodDislike>> = repo.dislikes
     val disabledFolders: StateFlow<Set<String>> = repo.disabledFolders
     val lyrics: StateFlow<Map<Long, String>> = repo.lyrics
+    val lyricDocs: StateFlow<Map<Long, LyricsDoc>> = repo.lyricDocs
     val moodOverrides: StateFlow<Map<Long, String>> = repo.moodOverrides
     val trackTags: StateFlow<Map<Long, List<String>>> = repo.trackTags
     /** Display overrides per song: edited title, artist, cover and tags. */
@@ -81,6 +86,11 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     val settings: StateFlow<PlaybackSettings> = repo.settings
     val vocalModelStatus: StateFlow<VocalModelStatus> = moodApp.vocalModelStore.status
     val separationStatus: StateFlow<SeparationStatus> = moodApp.separationEngine.status
+    val whisperModelStatus: StateFlow<VocalModelStatus> = moodApp.whisperModelStore.status
+    val lyricsExtractionStatus: StateFlow<ExtractionStatus> = moodApp.lyricsExtractor.status
+    private val _lyricActionStatus = MutableStateFlow(LyricActionStatus())
+    val lyricActionStatus: StateFlow<LyricActionStatus> = _lyricActionStatus
+    private val localLyricAttempted = HashSet<Long>()
     val analysis: StateFlow<AnalysisStatus> = analyzer.status
     val currentTrack: StateFlow<Track?> = playback.currentTrack
     val isPlaying: StateFlow<Boolean> = playback.isPlaying
@@ -560,6 +570,62 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setLyric(trackId: Long, text: String) {
         repo.setLyric(trackId, text)
+    }
+
+    /** Reads lyrics from audio tags and a sibling .lrc once per song, when no lyrics are saved. */
+    fun loadLocalLyrics(track: Track) {
+        if (!lyrics.value[track.id].isNullOrBlank() || lyricDocs.value[track.id] != null) return
+        synchronized(localLyricAttempted) {
+            if (!localLyricAttempted.add(track.id)) return
+        }
+        viewModelScope.launch {
+            val doc = withContext(Dispatchers.IO) {
+                runCatching { LyricsTagReader.readLocal(getApplication(), track) }.getOrNull()
+            }
+            if (doc != null && repo.lyricDocOf(track.id) == null && lyrics.value[track.id].isNullOrBlank()) {
+                repo.setLyricDoc(track.id, doc)
+            }
+        }
+    }
+
+    /** Online LRCLIB lookup. Only runs on an explicit user tap. */
+    fun searchOnlineLyrics(track: Track) {
+        if (_lyricActionStatus.value.busy) return
+        _lyricActionStatus.value = LyricActionStatus(true, "Searching LRCLIB…")
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { moodApp.lrcLibClient.lookup(track) }
+                    .getOrElse { com.moodwave.player.audio.lyrics.LrcLibResult(message = "Could not reach LRCLIB") }
+            }
+            val doc = result.doc
+            if (doc != null) {
+                repo.setLyricDoc(track.id, doc)
+                _lyricActionStatus.value = LyricActionStatus(false, result.message.ifBlank { "Lyrics saved" })
+            } else {
+                _lyricActionStatus.value = LyricActionStatus(false, result.message.ifBlank { "No lyrics found on LRCLIB" })
+            }
+        }
+    }
+
+    fun clearLyricActionMessage() {
+        _lyricActionStatus.value = LyricActionStatus()
+    }
+
+    fun downloadWhisperModel() {
+        moodApp.whisperModelStore.download()
+    }
+
+    fun cancelWhisperModelDownload() {
+        moodApp.whisperModelStore.cancelDownload()
+    }
+
+    fun extractLyricsForCurrent() {
+        val track = currentTrack.value ?: return
+        moodApp.lyricsExtractor.extract(track)
+    }
+
+    fun cancelLyricsExtraction() {
+        moodApp.lyricsExtractor.cancel()
     }
 
     fun moodOf(track: Track): Mood {

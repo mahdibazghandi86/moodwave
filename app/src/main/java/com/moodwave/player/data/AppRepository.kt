@@ -10,6 +10,8 @@ import com.moodwave.player.model.MoodChip
 import com.moodwave.player.model.MoodDislike
 import com.moodwave.player.model.PlayEvent
 import com.moodwave.player.model.DeletedSong
+import com.moodwave.player.model.LyricLine
+import com.moodwave.player.model.LyricsDoc
 import com.moodwave.player.model.PlaybackSettings
 import com.moodwave.player.model.clampVocalGain
 import com.moodwave.player.model.playModeFromName
@@ -61,6 +63,7 @@ class AppRepository(context: Context) {
     private val dislikeMap = LinkedHashMap<Long, MoodDislike>()
     private val disabledFolderSet = LinkedHashSet<String>()
     private val lyricMap = HashMap<Long, String>()
+    private val lyricDocMap = HashMap<Long, LyricsDoc>()
     private val moodOverrideMap = HashMap<Long, String>()
     private val tagMap = HashMap<Long, List<String>>()
     /** Display overrides: edited title, artist, cover and tags per song. */
@@ -79,6 +82,9 @@ class AppRepository(context: Context) {
 
     private val _lyrics = MutableStateFlow<Map<Long, String>>(emptyMap())
     val lyrics: StateFlow<Map<Long, String>> = _lyrics
+
+    private val _lyricDocs = MutableStateFlow<Map<Long, LyricsDoc>>(emptyMap())
+    val lyricDocs: StateFlow<Map<Long, LyricsDoc>> = _lyricDocs
 
     private val _moodOverrides = MutableStateFlow<Map<Long, String>>(emptyMap())
     val moodOverrides: StateFlow<Map<Long, String>> = _moodOverrides
@@ -256,6 +262,25 @@ class AppRepository(context: Context) {
             persistLyrics()
         }
         _lyrics.value = synchronized(lock) { HashMap(lyricMap) }
+    }
+
+    /** Saved extracted/fetched lyrics for one song. Manual lyrics stay separate in [lyricMap]. */
+    fun lyricDocOf(trackId: Long): LyricsDoc? = synchronized(lock) { lyricDocMap[trackId] }
+
+    fun setLyricDoc(trackId: Long, doc: LyricsDoc) {
+        synchronized(lock) {
+            if (doc.isEmpty) lyricDocMap.remove(trackId) else lyricDocMap[trackId] = doc
+            persistLyricDocs()
+        }
+        _lyricDocs.value = synchronized(lock) { HashMap(lyricDocMap) }
+    }
+
+    fun clearLyricDoc(trackId: Long) {
+        synchronized(lock) {
+            lyricDocMap.remove(trackId)
+            persistLyricDocs()
+        }
+        _lyricDocs.value = synchronized(lock) { HashMap(lyricDocMap) }
     }
 
     // ------------------------------------------------------- mood overrides
@@ -644,6 +669,34 @@ class AppRepository(context: Context) {
                 o.optString(key).takeIf { it.isNotBlank() }?.let { lyricMap[id] = it }
             }
         }
+        section(KEY_LYRIC_DOCS) { raw ->
+            val root = JSONObject(raw)
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val id = key.toLongOrNull() ?: continue
+                val o = root.optJSONObject(key) ?: continue
+                val arr = o.optJSONArray("lines") ?: continue
+                val lines = ArrayList<LyricLine>()
+                for (i in 0 until arr.length()) {
+                    val lo = arr.optJSONObject(i) ?: continue
+                    val text = lo.optString("t")
+                    if (text.isBlank()) continue
+                    val start = if (lo.isNull("s")) null else lo.optLong("s")
+                    val end = if (lo.isNull("e")) null else lo.optLong("e")
+                    lines.add(LyricLine(startMs = start, endMs = end, text = text))
+                }
+                if (lines.isEmpty()) continue
+                lyricDocMap[id] = LyricsDoc(
+                    lines = lines,
+                    synced = o.optBoolean("synced", false),
+                    source = o.optString("source"),
+                    language = o.optString("language"),
+                    updatedAtMs = o.optLong("updatedAtMs", 0L),
+                    modelVersion = o.optInt("modelVersion", 0)
+                )
+            }
+        }
         section(KEY_OVERRIDES) { raw ->
             val o = JSONObject(raw)
             val keys = o.keys()
@@ -699,6 +752,7 @@ class AppRepository(context: Context) {
         _dislikes.value = HashMap(dislikeMap)
         _disabledFolders.value = disabledFolderSet.toSet()
         _lyrics.value = HashMap(lyricMap)
+        _lyricDocs.value = HashMap(lyricDocMap)
         _moodOverrides.value = HashMap(moodOverrideMap)
         _trackTags.value = HashMap(tagMap)
         _trackEdits.value = HashMap(editMap)
@@ -767,6 +821,31 @@ class AppRepository(context: Context) {
         val o = JSONObject()
         for ((id, text) in lyricMap) o.put(id.toString(), text)
         persist(KEY_LYRICS) { o.toString() }
+    }
+
+    private fun persistLyricDocs() {
+        val root = JSONObject()
+        for ((id, doc) in lyricDocMap) {
+            val lines = JSONArray()
+            for (line in doc.lines) {
+                val lo = JSONObject()
+                lo.put("s", line.startMs?.let { it as Any } ?: JSONObject.NULL)
+                lo.put("e", line.endMs?.let { it as Any } ?: JSONObject.NULL)
+                lo.put("t", line.text)
+                lines.put(lo)
+            }
+            root.put(
+                id.toString(),
+                JSONObject()
+                    .put("lines", lines)
+                    .put("synced", doc.synced)
+                    .put("source", doc.source)
+                    .put("language", doc.language)
+                    .put("updatedAtMs", doc.updatedAtMs)
+                    .put("modelVersion", doc.modelVersion)
+            )
+        }
+        persist(KEY_LYRIC_DOCS) { root.toString() }
     }
 
     private fun persistOverrides() {
@@ -897,6 +976,7 @@ class AppRepository(context: Context) {
         private const val KEY_SETTINGS = "playback_settings_v1"
         private const val KEY_SETS = "sets_v1"
         private const val KEY_LYRICS = "lyrics_v1"
+        private const val KEY_LYRIC_DOCS = "lyrics_docs_v1"
         private const val KEY_OVERRIDES = "mood_overrides_v1"
         private const val KEY_TAGS = "track_tags_v1"
         private const val KEY_DISLIKES = "mood_dislikes_v1"

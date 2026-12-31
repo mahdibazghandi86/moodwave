@@ -2,6 +2,9 @@ package com.moodwave.player
 
 import android.app.Application
 import com.moodwave.player.audio.AudioAnalyzer
+import com.moodwave.player.audio.lyrics.LrcLibClient
+import com.moodwave.player.audio.lyrics.LyricsExtractor
+import com.moodwave.player.audio.lyrics.WhisperModelStore
 import com.moodwave.player.audio.separation.StemCache
 import com.moodwave.player.audio.separation.VocalModelStore
 import com.moodwave.player.audio.separation.VocalSeparationEngine
@@ -19,12 +22,22 @@ class MoodwaveApp : Application() {
         private set
     lateinit var separationEngine: VocalSeparationEngine
         private set
+    lateinit var whisperModelStore: WhisperModelStore
+        private set
+    lateinit var lyricsExtractor: LyricsExtractor
+        private set
+    lateinit var lrcLibClient: LrcLibClient
+        private set
 
     override fun onCreate() {
         super.onCreate()
         repository = AppRepository(this)
+        val stemCache = StemCache(this)
         vocalModelStore = VocalModelStore(this)
-        separationEngine = VocalSeparationEngine(this, vocalModelStore, StemCache(this))
+        separationEngine = VocalSeparationEngine(this, vocalModelStore, stemCache)
+        whisperModelStore = WhisperModelStore(this)
+        lyricsExtractor = LyricsExtractor(this, whisperModelStore, stemCache, repository)
+        lrcLibClient = LrcLibClient()
         playback = PlaybackManager(this, repository, separationEngine)
         analyzer = AudioAnalyzer(this, repository) { playback.isPlaying.value }
     }
