@@ -6,6 +6,7 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
+import com.moodwave.player.Diagnostics
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.floor
@@ -111,7 +112,8 @@ object PcmDecoder {
             if (builder.size < 2048) return null
             val raw = builder.toArray()
             return resample(raw, sampleRate, targetSampleRate, maxSeconds)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Diagnostics.error("MoodwaveWhisper", "Could not decode audio for $uri", e)
             return null
         } finally {
             try {

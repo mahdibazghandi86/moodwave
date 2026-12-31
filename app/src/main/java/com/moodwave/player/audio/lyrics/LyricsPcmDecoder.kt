@@ -2,6 +2,7 @@ package com.moodwave.player.audio.lyrics
 
 import android.content.Context
 import android.net.Uri
+import com.moodwave.player.Diagnostics
 import com.moodwave.player.audio.PcmDecoder
 import com.moodwave.player.audio.separation.StemWav
 import com.moodwave.player.model.STEM_SAMPLE_RATE
@@ -60,7 +61,8 @@ object LyricsPcmDecoder {
                     out[i] = if (v.isFinite()) v.coerceIn(-1f, 1f) else 0f
                 }
             }
-        } catch (_: Throwable) {
+        } catch (e: Throwable) {
+            Diagnostics.error("MoodwaveWhisper", "Could not decode vocal stem $file", e)
             return null
         }
         return out

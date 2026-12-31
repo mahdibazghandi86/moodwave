@@ -6,6 +6,7 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
+import com.moodwave.player.Diagnostics
 import com.moodwave.player.model.STEM_SAMPLE_RATE
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -121,7 +122,8 @@ object StereoDecoder {
                 out[i * 2 + 1] = (r.coerceIn(-1f, 1f) * 32767f).toInt().toShort()
             }
             return out
-        } catch (_: Throwable) {
+        } catch (e: Throwable) {
+            Diagnostics.error("MoodwaveVocal", "Could not decode stereo audio for $uri", e)
             return null
         } finally {
             runCatching { codec?.stop() }

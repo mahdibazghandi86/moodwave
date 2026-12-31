@@ -5,7 +5,7 @@
 - **OpenAI Whisper** code and model weights: MIT License. Copyright OpenAI.
 - **whisper.cpp** (v1.9.6, https://github.com/ggml-org/whisper.cpp): MIT License. Copyright Georgi Gerganov and contributors. Included in `app/src/main/cpp/whisper.cpp` (source only; no model weights).
 - **ggml** (part of whisper.cpp): MIT License.
-- Model **ggml-base-q5_1.bin** (multilingual, includes Persian; 59,707,625 bytes, SHA-256 `f7281981ea64b4a35ef015429ccde6a35b6f8a0b576898f78743859120c3e8a4`) is downloaded on request from https://huggingface.co/ggerganov/whisper.cpp, not bundled in the APK. Size and SHA-256 are checked before use.
+- Model **ggml-base-q5_1.bin** (multilingual, includes Persian; 59,707,625 bytes, SHA-256 `422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898`) is downloaded on request from https://huggingface.co/ggerganov/whisper.cpp, not bundled in the APK. Size and SHA-256 are checked before use.
 
 ## LRCLIB (online lyrics lookup)
 

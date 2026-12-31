@@ -3,10 +3,17 @@ package com.moodwave.player
 import com.moodwave.player.audio.separation.StemCache
 import com.moodwave.player.audio.separation.StemWav
 import com.moodwave.player.audio.separation.StemWavWriter
+import com.moodwave.player.model.MDX_CHUNK_FRAMES
+import com.moodwave.player.model.MDX_COMPENSATE
+import com.moodwave.player.model.MDX_DIM_F
+import com.moodwave.player.model.MDX_HOP
+import com.moodwave.player.model.MDX_N_FFT
 import com.moodwave.player.model.ModelState
 import com.moodwave.player.model.PlaybackSettings
+import com.moodwave.player.model.STEM_CHANNELS
 import com.moodwave.player.model.STEM_SAMPLE_RATE
 import com.moodwave.player.model.Track
+import com.moodwave.player.model.VOCAL_MODEL_DOWNLOAD_URL
 import com.moodwave.player.model.VOCAL_MODEL_FILE_NAME
 import com.moodwave.player.model.VOCAL_MODEL_SHA256
 import com.moodwave.player.model.VOCAL_MODEL_SIZE_BYTES
@@ -15,6 +22,8 @@ import com.moodwave.player.model.VocalModelStatus
 import com.moodwave.player.model.VocalModelTransitions
 import com.moodwave.player.model.clampVocalGain
 import com.moodwave.player.model.mixGainSample
+import com.moodwave.player.model.separationErrorText
+import com.moodwave.player.model.separationTargets
 import com.moodwave.player.model.shouldQueuePreparation
 import com.moodwave.player.model.shouldUseStem
 import com.moodwave.player.model.stemCacheFileName
@@ -274,5 +283,51 @@ class VocalSeparationTest {
         assertTrue(VocalModelTransitions.beginDownload(failed).state == ModelState.DOWNLOADING)
         assertEquals(ModelState.NOT_INSTALLED, VocalModelTransitions.cancelled().state)
         assertEquals(ModelState.ERROR, VocalModelTransitions.failed("Download failed").state)
+    }
+
+    @Test
+    fun freshCacheCreatesFolderBeforeWritingTempFile() {
+        val dir = File(temp.root, "fresh/vocal_stems")
+        assertFalse("folder starts missing", dir.exists())
+        val cache = StemCache(dir)
+        val t = track()
+        val tmp = cache.tempFile(t)
+        assertTrue("temp folder exists before the separator opens the file", tmp.parentFile?.isDirectory == true)
+        writeStem(tmp)
+        assertTrue(cache.commit(tmp, cache.fileFor(t)))
+        assertTrue(cache.hasValid(t))
+    }
+
+    @Test
+    fun separationTargetsPrepareCurrentThenNextAndSkipCached() {
+        assertEquals(listOf(1L, 2L), separationTargets(true, true, 1L, false, 2L, false))
+        assertEquals(listOf(2L), separationTargets(true, true, 1L, true, 2L, false))
+        assertEquals(listOf(1L), separationTargets(true, true, 1L, false, 1L, false))
+        assertEquals(emptyList<Long>(), separationTargets(true, true, 1L, true, 2L, true))
+        assertEquals(emptyList<Long>(), separationTargets(false, true, 1L, false, 2L, false))
+        assertEquals(emptyList<Long>(), separationTargets(true, false, 1L, false, 2L, false))
+        assertEquals(listOf(2L), separationTargets(true, true, null, true, 2L, false))
+    }
+
+    @Test
+    fun separationErrorsAreShortAndClassified() {
+        assertTrue(separationErrorText(UnsatisfiedLinkError("missing")).contains("unsupported device"))
+        assertTrue(separationErrorText(OutOfMemoryError()).contains("unsupported device"))
+        assertEquals("cache write failed", separationErrorText(java.io.FileNotFoundException("missing")))
+        assertTrue(separationErrorText(IllegalStateException("boom")).startsWith("engine failed"))
+        assertEquals("engine failed", separationErrorText(null))
+    }
+
+    @Test
+    fun modelNameAndMdxInputParametersMatchPinnedFiles() {
+        assertEquals("UVR-MDX-NET-Voc_FT.onnx", VOCAL_MODEL_FILE_NAME)
+        assertTrue(VOCAL_MODEL_DOWNLOAD_URL.endsWith(VOCAL_MODEL_FILE_NAME))
+        assertEquals(44_100, STEM_SAMPLE_RATE)
+        assertEquals(4, STEM_CHANNELS)
+        assertEquals(7680, MDX_N_FFT)
+        assertEquals(1024, MDX_HOP)
+        assertEquals(3072, MDX_DIM_F)
+        assertEquals(256, MDX_CHUNK_FRAMES)
+        assertEquals(1.021f, MDX_COMPENSATE, 0.0001f)
     }
 }

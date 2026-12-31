@@ -276,8 +276,14 @@ fun SettingsSheet(viewModel: PlayerViewModel, onDismiss: () -> Unit) {
                     ModelState.INSTALLED -> {
                         val statusText = when (separationStatus.state) {
                             SeparationState.PREPARING ->
-                                "Preparing current song… ${(separationStatus.progress * 100f).roundToInt()}%"
-                            SeparationState.ERROR -> "Separation failed for this song; playing the original"
+                                if (separationStatus.trackId == null || separationStatus.trackId == current?.id) {
+                                    "Preparing current song… ${(separationStatus.progress * 100f).roundToInt()}%"
+                                } else {
+                                    "Preparing next song… ${(separationStatus.progress * 100f).roundToInt()}%"
+                                }
+                            SeparationState.ERROR ->
+                                "Separation failed: ${separationStatus.message.ifBlank { "engine failed" }}. Playing the original."
+                            SeparationState.WAITING -> "Waiting for a song…"
                             else -> "Ready"
                         }
                         Text(

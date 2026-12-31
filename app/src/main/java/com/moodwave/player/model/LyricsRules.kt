@@ -5,7 +5,7 @@ const val WHISPER_MODEL_FILE_NAME = "ggml-base-q5_1.bin"
 const val WHISPER_MODEL_DOWNLOAD_URL =
     "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin"
 const val WHISPER_MODEL_SIZE_BYTES = 59_707_625L
-const val WHISPER_MODEL_SHA256 = "f7281981ea64b4a35ef015429ccde6a35b6f8a0b576898f78743859120c3e8a4"
+const val WHISPER_MODEL_SHA256 = "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898"
 const val WHISPER_MODEL_VERSION = 1
 const val WHISPER_SAMPLE_RATE = 16_000
 const val WHISPER_THREADS = 2
@@ -14,6 +14,15 @@ const val WHISPER_MODEL_LABEL = "57 MB"
 fun verifyWhisperModelFile(actualSize: Long, sha256: String): Boolean =
     actualSize == WHISPER_MODEL_SIZE_BYTES &&
         sha256.equals(WHISPER_MODEL_SHA256, ignoreCase = true)
+
+/** Short user-facing text for a Whisper engine failure. */
+fun whisperErrorText(error: Throwable?): String = when (error) {
+    null -> "Whisper engine failed"
+    is OutOfMemoryError -> "out of memory (unsupported device)"
+    is UnsatisfiedLinkError, is NoClassDefFoundError, is ExceptionInInitializerError ->
+        "Whisper engine failed to load (unsupported device)"
+    else -> "Whisper engine failed (${error.javaClass.simpleName.ifBlank { "error" }})"
+}
 
 /** Whisper input uses the cached vocal stem when it is valid; separation switch is not needed. */
 fun chooseLyricsAudioSource(stemCacheValid: Boolean): LyricsAudioSource =

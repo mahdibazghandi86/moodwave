@@ -3,15 +3,20 @@ package com.moodwave.player.audio.separation
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
+import com.moodwave.player.Diagnostics
 import com.moodwave.player.model.MDX_CHUNK_FRAMES
 import com.moodwave.player.model.MDX_COMPENSATE
 import com.moodwave.player.model.MDX_DIM_F
 import com.moodwave.player.model.MDX_HOP
 import com.moodwave.player.model.MDX_N_FFT
+import com.moodwave.player.model.separationErrorText
 import java.io.File
 import java.nio.FloatBuffer
 import java.util.Arrays
 import kotlin.math.min
+
+/** Result of one separation run; [message] is a short reason when [ok] is false. */
+data class MdxSeparationResult(val ok: Boolean, val message: String = "")
 
 /**
  * Runs UVR-MDX-NET-Voc_FT on a decoded stereo song and writes a 4-channel stem
@@ -19,16 +24,17 @@ import kotlin.math.min
  * and overlap-add; the ONNX graph works on complex spectra chunks.
  *
  * Audio is processed chunk by chunk with a small overlap-add ring buffer, so
- * memory stays bounded for long songs. Any error returns false.
+ * memory stays bounded for long songs. Any error returns a failed result with
+ * a short reason; the caller keeps the original audio playing.
  */
 class MdxSeparator(private val modelFile: File) {
     fun separate(
         stereoPcm: ShortArray,
         outFile: File,
         onProgress: (Float) -> Unit = {}
-    ): Boolean {
+    ): MdxSeparationResult {
         val totalFrames = stereoPcm.size / 2
-        if (totalFrames < MDX_HOP) return false
+        if (totalFrames < MDX_HOP) return MdxSeparationResult(false, "audio too short")
         val stft = Stft(MDX_N_FFT, MDX_HOP)
         val totalStftFrames = stft.frameCount(totalFrames)
         val chunkSpan = MDX_CHUNK_FRAMES * MDX_HOP
@@ -43,19 +49,31 @@ class MdxSeparator(private val modelFile: File) {
         val re = FloatArray(MDX_N_FFT)
         val im = FloatArray(MDX_N_FFT)
 
-        val env = OrtEnvironment.getEnvironment()
-        val options = OrtSession.SessionOptions()
-        options.setIntraOpNumThreads(2)
-        options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-        val session = env.createSession(modelFile.absolutePath, options)
-        val inputName = session.inputNames.first()
-        val shape = longArrayOf(1, 4, MDX_DIM_F.toLong(), MDX_CHUNK_FRAMES.toLong())
-        var written = 0
-        var chunkStart = 0
-        var lastBase = 0
-        var lastFlushBase = 0
-        var buffer = StemWavWriter(outFile)
+        var options: OrtSession.SessionOptions? = null
+        var session: OrtSession? = null
+        var buffer: StemWavWriter? = null
         try {
+            outFile.parentFile?.let { parent ->
+                if (!parent.exists() && !parent.mkdirs() && !parent.exists()) {
+                    Diagnostics.error(TAG, "Could not create stem folder: ${parent.absolutePath}")
+                    return MdxSeparationResult(false, "cache folder could not be created")
+                }
+            }
+            Diagnostics.info(TAG, "Starting separation with model ${modelFile.absolutePath}")
+            val env = OrtEnvironment.getEnvironment()
+            val opts = OrtSession.SessionOptions()
+            options = opts
+            opts.setIntraOpNumThreads(2)
+            opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            val ortSession = env.createSession(modelFile.absolutePath, opts)
+            session = ortSession
+            val inputName = ortSession.inputNames.first()
+            val shape = longArrayOf(1, 4, MDX_DIM_F.toLong(), MDX_CHUNK_FRAMES.toLong())
+            var written = 0
+            var chunkStart = 0
+            var lastFlushBase = 0
+            val writer = StemWavWriter(outFile)
+            buffer = writer
             while (chunkStart < totalStftFrames) {
                 Arrays.fill(input, 0f)
                 val valid = min(MDX_CHUNK_FRAMES, totalStftFrames - chunkStart)
@@ -73,10 +91,9 @@ class MdxSeparator(private val modelFile: File) {
                     }
                 }
                 val base = chunkStart * MDX_HOP - MDX_N_FFT / 2
-                lastBase = base
                 val tensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(input), shape)
                 val result = try {
-                    session.run(mapOf(inputName to tensor))
+                    ortSession.run(mapOf(inputName to tensor))
                 } finally {
                     tensor.close()
                 }
@@ -107,7 +124,7 @@ class MdxSeparator(private val modelFile: File) {
                     val global = base + i
                     if (global in 0 until totalFrames) {
                         val w = windowSum[i].let { if (it < 1e-6f) 1e-6f else it }
-                        buffer.writeFrame(vocalL[i] / w, vocalR[i] / w, musicL[i] / w, musicR[i] / w)
+                        writer.writeFrame(vocalL[i] / w, vocalR[i] / w, musicL[i] / w, musicR[i] / w)
                         written++
                     }
                 }
@@ -134,17 +151,24 @@ class MdxSeparator(private val modelFile: File) {
                 val global = lastFlushBase + i
                 if (global in 0 until totalFrames) {
                     val w = windowSum[i].let { if (it < 1e-6f) 1e-6f else it }
-                    buffer.writeFrame(vocalL[i] / w, vocalR[i] / w, musicL[i] / w, musicR[i] / w)
+                    writer.writeFrame(vocalL[i] / w, vocalR[i] / w, musicL[i] / w, musicR[i] / w)
                     written++
                 }
             }
-            return written == totalFrames
-        } catch (_: Throwable) {
-            return false
+            if (written != totalFrames) {
+                Diagnostics.error(TAG, "Stem incomplete: wrote $written of $totalFrames frames")
+                return MdxSeparationResult(false, "engine failed: incomplete output")
+            }
+            Diagnostics.info(TAG, "Stem written: ${outFile.absolutePath} ($written frames)")
+            return MdxSeparationResult(true)
+        } catch (e: Throwable) {
+            val message = separationErrorText(e)
+            Diagnostics.error(TAG, "Separation failed: $message", e)
+            return MdxSeparationResult(false, message)
         } finally {
-            runCatching { buffer.close() }
-            runCatching { session.close() }
-            runCatching { options.close() }
+            runCatching { buffer?.close() }
+            runCatching { session?.close() }
+            runCatching { options?.close() }
         }
     }
 
@@ -211,5 +235,9 @@ class MdxSeparator(private val modelFile: File) {
             musicBuf[idx] += (mix - vocal) * w
             if (channel == 0) windowSum[idx] += w * w
         }
+    }
+
+    private companion object {
+        const val TAG = "MoodwaveVocal"
     }
 }

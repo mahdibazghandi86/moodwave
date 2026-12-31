@@ -1,6 +1,8 @@
 package com.moodwave.player.audio.lyrics
 
+import com.moodwave.player.Diagnostics
 import com.moodwave.player.model.WhisperSegment
+import com.moodwave.player.model.whisperErrorText
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -13,6 +15,9 @@ interface WhisperTranscriber {
     ): List<WhisperSegment>?
 
     fun cancel()
+
+    /** Short reason for the last null result, or null when none was recorded. */
+    val lastError: String? get() = null
 }
 
 /**
@@ -26,22 +31,71 @@ class WhisperEngine : WhisperTranscriber {
     @Volatile
     private var sessionPtr: Long = 0L
 
+    @Volatile
+    override var lastError: String? = null
+        private set
+
     override fun transcribe(
         modelFile: File,
         samples: FloatArray,
         threads: Int,
         onProgress: (Float) -> Unit
     ): List<WhisperSegment>? {
-        if (samples.isEmpty() || !modelFile.isFile) return null
-        if (!busy.compareAndSet(false, true)) return null
+        lastError = null
+        if (samples.isEmpty()) {
+            lastError = "No audio to transcribe"
+            return null
+        }
+        if (!modelFile.isFile) {
+            lastError = "Whisper model file missing"
+            Diagnostics.error(TAG, "Whisper model file is missing: ${modelFile.absolutePath}")
+            return null
+        }
+        val libError = libraryError
+        if (libError != null) {
+            lastError = libError
+            Diagnostics.error(TAG, libError)
+            return null
+        }
+        if (!busy.compareAndSet(false, true)) {
+            lastError = "Whisper engine is busy"
+            return null
+        }
         var ptr = 0L
         try {
             activeProgressListener = onProgress
-            ptr = runCatching { nativeInit(modelFile.absolutePath) }.getOrDefault(0L)
-            if (ptr == 0L) return null
+            ptr = try {
+                nativeInit(modelFile.absolutePath)
+            } catch (e: Throwable) {
+                lastError = whisperErrorText(e)
+                Diagnostics.error(TAG, "nativeInit failed", e)
+                0L
+            }
+            if (ptr == 0L) {
+                if (lastError == null) lastError = "Whisper model could not be loaded"
+                Diagnostics.error(TAG, "Whisper model init failed: ${modelFile.absolutePath}")
+                return null
+            }
             synchronized(ptrLock) { sessionPtr = ptr }
-            val raw = runCatching { nativeTranscribe(ptr, samples, threads) }.getOrNull() ?: return null
-            return parseNativeSegments(raw)
+            val raw = try {
+                nativeTranscribe(ptr, samples, threads)
+            } catch (e: Throwable) {
+                lastError = whisperErrorText(e)
+                Diagnostics.error(TAG, "nativeTranscribe failed", e)
+                null
+            }
+            if (raw == null) {
+                if (lastError == null) lastError = "Whisper engine failed"
+                Diagnostics.error(TAG, "Whisper transcription returned no result")
+                return null
+            }
+            val parsed = parseNativeSegments(raw)
+            Diagnostics.info(TAG, "Whisper produced ${parsed.size} segments from ${samples.size} samples")
+            return parsed
+        } catch (e: Throwable) {
+            lastError = whisperErrorText(e)
+            Diagnostics.error(TAG, "Whisper transcription crashed", e)
+            return null
         } finally {
             activeProgressListener = null
             synchronized(ptrLock) {
@@ -55,7 +109,13 @@ class WhisperEngine : WhisperTranscriber {
     override fun cancel() {
         synchronized(ptrLock) {
             val ptr = sessionPtr
-            if (ptr != 0L) runCatching { nativeCancel(ptr) }
+            if (ptr != 0L) {
+                try {
+                    nativeCancel(ptr)
+                } catch (e: Throwable) {
+                    Diagnostics.error(TAG, "nativeCancel failed", e)
+                }
+            }
         }
     }
 
@@ -78,8 +138,13 @@ class WhisperEngine : WhisperTranscriber {
     private external fun nativeFree(ptr: Long)
 
     companion object {
+        private const val TAG = "MoodwaveWhisper"
+
         @Volatile
         private var activeProgressListener: ((Float) -> Unit)? = null
+
+        @Volatile
+        private var libraryError: String? = null
 
         @JvmStatic
         fun onNativeProgress(progress: Float) {
@@ -88,7 +153,13 @@ class WhisperEngine : WhisperTranscriber {
         }
 
         init {
-            runCatching { System.loadLibrary("moodwave_whisper") }
+            try {
+                System.loadLibrary("moodwave_whisper")
+                Diagnostics.info(TAG, "Native Whisper library loaded")
+            } catch (e: Throwable) {
+                libraryError = whisperErrorText(e)
+                Diagnostics.error(TAG, "Could not load native Whisper library", e)
+            }
         }
     }
 }

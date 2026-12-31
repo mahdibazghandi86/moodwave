@@ -58,6 +58,32 @@ fun shouldUseStem(enabled: Boolean, installed: Boolean, cacheValid: Boolean): Bo
 fun shouldQueuePreparation(enabled: Boolean, installed: Boolean, cacheValid: Boolean): Boolean =
     enabled && installed && !cacheValid
 
+/** IDs to prepare now, current song first, then the next song; duplicates and cached songs are skipped. */
+fun separationTargets(
+    enabled: Boolean,
+    installed: Boolean,
+    currentId: Long?,
+    currentCacheValid: Boolean,
+    nextId: Long?,
+    nextCacheValid: Boolean
+): List<Long> {
+    if (!enabled || !installed) return emptyList()
+    val out = ArrayList<Long>(2)
+    if (currentId != null && !currentCacheValid) out.add(currentId)
+    if (nextId != null && nextId != currentId && !nextCacheValid) out.add(nextId)
+    return out
+}
+
+/** Short user-facing text for a separation failure on this device. */
+fun separationErrorText(error: Throwable?): String = when (error) {
+    null -> "engine failed"
+    is OutOfMemoryError -> "out of memory (unsupported device)"
+    is UnsatisfiedLinkError, is NoClassDefFoundError, is ExceptionInInitializerError ->
+        "unsupported device: engine library missing"
+    is java.io.FileNotFoundException, is java.io.IOException -> "cache write failed"
+    else -> "engine failed (${error.javaClass.simpleName.ifBlank { "error" }})"
+}
+
 /** Download button is offered when the model is missing, failed, or already installed. */
 enum class ModelState { NOT_INSTALLED, DOWNLOADING, VERIFYING, INSTALLED, ERROR }
 

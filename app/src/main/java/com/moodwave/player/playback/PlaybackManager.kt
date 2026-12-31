@@ -7,6 +7,7 @@ import android.net.Uri
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import com.moodwave.player.Diagnostics
 import com.moodwave.player.audio.separation.StemMixAudioProcessor
 import com.moodwave.player.audio.separation.VocalSeparationEngine
 import com.moodwave.player.model.clampVocalGain
@@ -130,6 +131,9 @@ class PlaybackManager(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                Diagnostics.error(TAG, "Playback error: ${error.errorCodeName}", error)
+                // If the stem WAV cannot play on this device, keep the same song on the original audio.
+                if (fallbackToOriginalOnStemError()) return
                 // A broken file must not stop the whole mix.
                 if (player.hasNextMediaItem()) {
                     player.seekToNextMediaItem()
@@ -381,6 +385,7 @@ class PlaybackManager(
         stemProcessor.vocalGain = clampVocalGain(settings.vocalGain)
         stemProcessor.musicGain = clampVocalGain(settings.musicGain)
         runCatching { syncSeparation() }
+            .onFailure { Diagnostics.error(TAG, "Could not sync separation", it) }
     }
 
     /** Chooses the cached stem file only when separation is on, ready and valid. */
@@ -432,8 +437,35 @@ class PlaybackManager(
                 } else {
                     player.replaceMediaItem(i, toMediaItem(track))
                 }
+            }.onFailure {
+                Diagnostics.error(TAG, "Could not switch media item $i to stem for track ${track.id}", it)
             }
         }
+    }
+
+    /**
+     * If a stem WAV fails to play on this device, delete the bad cache entry and
+     * resume the same song with its original file. Returns true when handled.
+     */
+    private fun fallbackToOriginalOnStemError(): Boolean {
+        val index = player.currentMediaItemIndex
+        val track = _queue.value.getOrNull(index) ?: activeTrack ?: return false
+        val currentUri = player.currentMediaItem?.localConfiguration?.uri ?: return false
+        val stemFile = separationEngine.cache.fileFor(track)
+        if (currentUri != Uri.fromFile(stemFile)) return false
+        Diagnostics.warn(TAG, "Stem playback failed; falling back to original for track ${track.id}")
+        runCatching { stemFile.delete() }
+        val position = runCatching { player.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
+        val shouldPlay = runCatching { player.playWhenReady }.getOrDefault(true)
+        runCatching {
+            player.replaceMediaItem(index, toMediaItem(track))
+            if (position > 0L) player.seekTo(index, position)
+            player.prepare()
+            if (shouldPlay) player.play()
+        }.onFailure {
+            Diagnostics.error(TAG, "Fallback to original audio failed for track ${track.id}", it)
+        }
+        return true
     }
 
     /** Applies shuffle or repeat one to ExoPlayer from the shared play mode. */
@@ -489,6 +521,7 @@ class PlaybackManager(
             startActive(track)
         }
         runCatching { syncSeparation() }
+            .onFailure { Diagnostics.error(TAG, "Could not sync separation in tick", it) }
 
         val playerDuration = player.duration
         val duration = playerDuration.takeIf { it > 0L && it != C.TIME_UNSET } ?: track.durationMs
@@ -588,5 +621,9 @@ class PlaybackManager(
                     .build()
             )
             .build()
+    }
+
+    private companion object {
+        const val TAG = "MoodwavePlayback"
     }
 }

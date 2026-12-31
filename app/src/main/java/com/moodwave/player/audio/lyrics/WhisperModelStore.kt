@@ -1,6 +1,7 @@
 package com.moodwave.player.audio.lyrics
 
 import android.content.Context
+import com.moodwave.player.Diagnostics
 import com.moodwave.player.model.ModelState
 import com.moodwave.player.model.VocalModelStatus
 import com.moodwave.player.model.VocalModelTransitions
@@ -52,12 +53,17 @@ class WhisperModelStore(context: Context) {
         }
         val ok = runCatching {
             verifyWhisperModelFile(modelFile.length(), sha256(modelFile))
-        }.getOrDefault(false)
+        }.getOrElse {
+            Diagnostics.error(TAG, "Could not check Whisper model", it)
+            false
+        }
         if (ok) {
+            Diagnostics.info(TAG, "Whisper model verified at ${modelFile.absolutePath} (${modelFile.length()} bytes)")
             _status.value = VocalModelTransitions.verified(true)
         } else {
+            Diagnostics.error(TAG, "Whisper model check failed (size=${modelFile.length()}, expected=${WHISPER_MODEL_SIZE_BYTES})")
             runCatching { modelFile.delete() }
-            _status.value = VocalModelStatus(ModelState.NOT_INSTALLED)
+            _status.value = VocalModelStatus(ModelState.ERROR, 0f, "Model check failed")
         }
     }
 
@@ -117,8 +123,10 @@ class WhisperModelStore(context: Context) {
                     }
                 }
                 if (ok && modelFile.isFile && modelFile.length() == WHISPER_MODEL_SIZE_BYTES) {
+                    Diagnostics.info(TAG, "Whisper model installed: ${modelFile.absolutePath} ($read bytes, sha256=$hash)")
                     _status.value = VocalModelTransitions.verified(true)
                 } else {
+                    Diagnostics.error(TAG, "Whisper model check failed after download: size=$read sha256=$hash")
                     temp.delete()
                     runCatching { modelFile.delete() }
                     _status.value = VocalModelTransitions.verified(false, "Model check failed")
@@ -127,9 +135,13 @@ class WhisperModelStore(context: Context) {
                 runCatching { temp.delete() }
                 _status.value = VocalModelTransitions.cancelled()
                 throw e
-            } catch (_: Throwable) {
+            } catch (e: Throwable) {
                 runCatching { temp.delete() }
-                _status.value = VocalModelTransitions.failed("Download failed")
+                Diagnostics.error(TAG, "Whisper model download failed", e)
+                val detail = e.message?.takeIf { it.isNotBlank() }?.take(60)
+                val message = if (detail != null) "Download failed: $detail"
+                else "Download failed (${e.javaClass.simpleName})"
+                _status.value = VocalModelTransitions.failed(message)
             } finally {
                 runCatching { connection?.disconnect() }
                 downloadJob = null
@@ -160,5 +172,9 @@ class WhisperModelStore(context: Context) {
             }
         }
         return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private companion object {
+        const val TAG = "MoodwaveWhisper"
     }
 }

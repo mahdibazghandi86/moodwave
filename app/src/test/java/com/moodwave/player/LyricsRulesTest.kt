@@ -6,8 +6,11 @@ import com.moodwave.player.model.LyricLine
 import com.moodwave.player.model.LyricsAudioSource
 import com.moodwave.player.model.LyricsDoc
 import com.moodwave.player.model.LyricsSource
+import com.moodwave.player.model.WHISPER_MODEL_DOWNLOAD_URL
+import com.moodwave.player.model.WHISPER_MODEL_FILE_NAME
 import com.moodwave.player.model.WHISPER_MODEL_SHA256
 import com.moodwave.player.model.WHISPER_MODEL_SIZE_BYTES
+import com.moodwave.player.model.WHISPER_SAMPLE_RATE
 import com.moodwave.player.model.WhisperSegment
 import com.moodwave.player.model.activeLineIndex
 import com.moodwave.player.model.buildWhisperDoc
@@ -19,6 +22,7 @@ import com.moodwave.player.model.lyricsSourceLabel
 import com.moodwave.player.model.parseLyricsText
 import com.moodwave.player.model.resolveLyrics
 import com.moodwave.player.model.verifyWhisperModelFile
+import com.moodwave.player.model.whisperErrorText
 import com.moodwave.player.model.whisperSegmentsToLines
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -206,6 +210,38 @@ class LyricsRulesTest {
         assertTrue(verifyWhisperModelFile(WHISPER_MODEL_SIZE_BYTES, WHISPER_MODEL_SHA256.uppercase()))
         assertFalse(verifyWhisperModelFile(WHISPER_MODEL_SIZE_BYTES - 1, WHISPER_MODEL_SHA256))
         assertFalse(verifyWhisperModelFile(WHISPER_MODEL_SIZE_BYTES, "00"))
+    }
+
+    @Test
+    fun whisperModelUsesThePinnedRealFileHashAndName() {
+        assertEquals(
+            "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898",
+            WHISPER_MODEL_SHA256
+        )
+        assertTrue(
+            verifyWhisperModelFile(
+                WHISPER_MODEL_SIZE_BYTES,
+                "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898"
+            )
+        )
+        assertFalse(
+            "the old wrong hash must be rejected",
+            verifyWhisperModelFile(
+                WHISPER_MODEL_SIZE_BYTES,
+                "f7281981ea64b4a35ef015429ccde6a35b6f8a0b576898f78743859120c3e8a4"
+            )
+        )
+        assertEquals("ggml-base-q5_1.bin", WHISPER_MODEL_FILE_NAME)
+        assertTrue(WHISPER_MODEL_DOWNLOAD_URL.endsWith(WHISPER_MODEL_FILE_NAME))
+        assertEquals(16_000, WHISPER_SAMPLE_RATE)
+    }
+
+    @Test
+    fun whisperErrorsAreShortAndClassified() {
+        assertTrue(whisperErrorText(UnsatisfiedLinkError("missing")).contains("unsupported device"))
+        assertTrue(whisperErrorText(OutOfMemoryError()).contains("unsupported device"))
+        assertTrue(whisperErrorText(IllegalStateException("boom")).startsWith("Whisper engine failed"))
+        assertEquals("Whisper engine failed", whisperErrorText(null))
     }
 
     @Test

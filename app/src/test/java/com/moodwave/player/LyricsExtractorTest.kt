@@ -99,4 +99,13 @@ class LyricsExtractorTest {
         assertEquals(ExtractionState.IDLE, status.state)
         assertFalse(status.busy)
     }
+
+    @Test
+    fun extractionErrorKeepsTheSpecificReason() {
+        val status = ExtractionTransitions.error(7L, "Whisper model file missing")
+        assertEquals(ExtractionState.ERROR, status.state)
+        assertEquals(7L, status.trackId)
+        assertEquals("Whisper model file missing", status.message)
+        assertEquals("Transcription failed", ExtractionTransitions.error(7L, " ").message)
+    }
 }

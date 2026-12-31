@@ -1,6 +1,7 @@
 package com.moodwave.player.audio.separation
 
 import android.content.Context
+import com.moodwave.player.Diagnostics
 import com.moodwave.player.model.ModelState
 import com.moodwave.player.model.VOCAL_MODEL_DOWNLOAD_URL
 import com.moodwave.player.model.VOCAL_MODEL_FILE_NAME
@@ -56,12 +57,17 @@ class VocalModelStore(context: Context) {
         }
         val ok = runCatching {
             verifyModelFile(modelFile.length(), sha256(modelFile))
-        }.getOrDefault(false)
+        }.getOrElse {
+            Diagnostics.error(TAG, "Could not check vocal model", it)
+            false
+        }
         if (ok) {
+            Diagnostics.info(TAG, "Vocal model verified at ${modelFile.absolutePath} (${modelFile.length()} bytes)")
             _status.value = VocalModelTransitions.verified(true)
         } else {
+            Diagnostics.error(TAG, "Vocal model check failed (size=${modelFile.length()}, expected=${VOCAL_MODEL_SIZE_BYTES})")
             runCatching { modelFile.delete() }
-            _status.value = VocalModelStatus(ModelState.NOT_INSTALLED)
+            _status.value = VocalModelStatus(ModelState.ERROR, 0f, "Model check failed")
         }
     }
 
@@ -119,8 +125,10 @@ class VocalModelStore(context: Context) {
                     }
                 }
                 if (ok && modelFile.isFile && modelFile.length() == VOCAL_MODEL_SIZE_BYTES) {
+                    Diagnostics.info(TAG, "Vocal model installed: ${modelFile.absolutePath} ($read bytes, sha256=$hash)")
                     _status.value = VocalModelTransitions.verified(true)
                 } else {
+                    Diagnostics.error(TAG, "Vocal model check failed after download: size=$read sha256=$hash")
                     temp.delete()
                     runCatching { modelFile.delete() }
                     _status.value = VocalModelTransitions.verified(false, "Model check failed")
@@ -129,9 +137,13 @@ class VocalModelStore(context: Context) {
                 runCatching { temp.delete() }
                 _status.value = VocalModelTransitions.cancelled()
                 throw e
-            } catch (_: Throwable) {
+            } catch (e: Throwable) {
                 runCatching { temp.delete() }
-                _status.value = VocalModelTransitions.failed("Download failed")
+                Diagnostics.error(TAG, "Vocal model download failed", e)
+                val detail = e.message?.takeIf { it.isNotBlank() }?.take(60)
+                val message = if (detail != null) "Download failed: $detail"
+                else "Download failed (${e.javaClass.simpleName})"
+                _status.value = VocalModelTransitions.failed(message)
             } finally {
                 runCatching { connection?.disconnect() }
                 downloadJob = null
@@ -162,5 +174,9 @@ class VocalModelStore(context: Context) {
             }
         }
         return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private companion object {
+        const val TAG = "MoodwaveVocal"
     }
 }

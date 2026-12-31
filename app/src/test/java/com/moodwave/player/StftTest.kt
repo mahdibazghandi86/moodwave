@@ -16,7 +16,7 @@ class StftTest {
 
     @Test
     fun fftRoundTripWorksForSupportedSizes() {
-        for (n in listOf(8, 12, 20, 64, 96, 120, 256)) {
+        for (n in listOf(8, 12, 20, 64, 96, 120, 256, 7680)) {
             val re = FloatArray(n) { i -> sin(2.0 * PI * 3 * i / n).toFloat() + 0.5f * cos(2.0 * PI * 5 * i / n).toFloat() }
             val im = FloatArray(n) { i -> 0.25f * sin(2.0 * PI * 2 * i / n).toFloat() }
             val originalRe = re.copyOf()

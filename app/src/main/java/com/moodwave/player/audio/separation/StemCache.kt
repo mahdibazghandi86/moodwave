@@ -17,11 +17,18 @@ class StemCache(
 ) {
     constructor(context: Context) : this(File(context.cacheDir, "vocal_stems"))
 
+    init {
+        runCatching { dir.mkdirs() }
+    }
+
     fun fileFor(track: Track): File =
         File(dir, stemCacheFileName(track.id, track.dateModifiedSec, track.fileSize))
 
-    fun tempFile(track: Track): File =
-        File(dir, "tmp_${track.id}_${System.nanoTime()}.wav")
+    fun tempFile(track: Track): File {
+        // The writer opens this file directly; the folder must exist first on a fresh install.
+        runCatching { dir.mkdirs() }
+        return File(dir, "tmp_${track.id}_${System.nanoTime()}.wav")
+    }
 
     fun hasValid(track: Track): Boolean = StemWav.isValidStemFile(fileFor(track))
 

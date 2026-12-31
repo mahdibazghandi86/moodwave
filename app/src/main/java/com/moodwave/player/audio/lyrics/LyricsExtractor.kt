@@ -3,6 +3,7 @@ package com.moodwave.player.audio.lyrics
 import android.content.Context
 import android.net.Uri
 import android.os.Process
+import com.moodwave.player.Diagnostics
 import com.moodwave.player.audio.separation.StemCache
 import com.moodwave.player.data.AppRepository
 import com.moodwave.player.model.ExtractionState
@@ -15,6 +16,7 @@ import com.moodwave.player.model.WHISPER_MODEL_VERSION
 import com.moodwave.player.model.buildWhisperDoc
 import com.moodwave.player.model.chooseLyricsAudioSource
 import com.moodwave.player.model.LyricsAudioSource
+import com.moodwave.player.model.whisperErrorText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,7 +58,8 @@ class LyricsExtractor(
         if (_status.value.busy || job?.isActive == true) return
         val model = modelStore.modelFile()
         if (model == null) {
-            _status.value = ExtractionTransitions.error(track.id, "Download the Whisper model first")
+            Diagnostics.error(TAG, "Cannot extract: Whisper model file is missing")
+            _status.value = ExtractionTransitions.error(track.id, "Whisper model file missing")
             return
         }
         cancelRequested = false
@@ -68,40 +71,68 @@ class LyricsExtractor(
                 val stemFile = cache.fileFor(track)
                 val stemValid = cache.hasValid(track)
                 val source = chooseLyricsAudioSource(stemValid)
-                val pcm = when (source) {
-                    LyricsAudioSource.VOCAL_STEM -> decodeStem(stemFile)
-                        ?: decodeOriginal(appContext, Uri.parse(track.uri))
-                    LyricsAudioSource.ORIGINAL -> decodeOriginal(appContext, Uri.parse(track.uri))
+                Diagnostics.info(TAG, "Extracting track ${track.id} from $source")
+                val pcm = try {
+                    when (source) {
+                        LyricsAudioSource.VOCAL_STEM -> decodeStem(stemFile)
+                            ?: decodeOriginal(appContext, Uri.parse(track.uri))
+                        LyricsAudioSource.ORIGINAL -> decodeOriginal(appContext, Uri.parse(track.uri))
+                    }
+                } catch (e: Throwable) {
+                    Diagnostics.error(TAG, "Audio decode failed for track ${track.id}", e)
+                    _status.value = ExtractionTransitions.error(
+                        track.id,
+                        "Could not read audio (${whisperErrorText(e)})"
+                    )
+                    return@launch
                 }
                 if (pcm == null || pcm.isEmpty()) {
+                    Diagnostics.error(TAG, "Audio decoder returned no PCM for track ${track.id}")
                     _status.value = ExtractionTransitions.error(track.id, "Could not read this audio file")
                     return@launch
                 }
+                if (!model.isFile) {
+                    Diagnostics.error(TAG, "Whisper model file disappeared before transcription")
+                    _status.value = ExtractionTransitions.error(track.id, "Whisper model file missing")
+                    return@launch
+                }
                 _status.value = ExtractionTransitions.transcribing(track.id, 0.05f)
-                val segments = whisper.transcribe(model, pcm, WHISPER_THREADS) { progress ->
-                    _status.value = ExtractionTransitions.progress(_status.value, 0.05f + 0.95f * progress)
+                val segments = try {
+                    whisper.transcribe(model, pcm, WHISPER_THREADS) { progress ->
+                        _status.value = ExtractionTransitions.progress(_status.value, 0.05f + 0.95f * progress)
+                    }
+                } catch (e: Throwable) {
+                    Diagnostics.error(TAG, "Whisper transcription threw for track ${track.id}", e)
+                    _status.value = ExtractionTransitions.error(track.id, whisperErrorText(e))
+                    return@launch
                 }
                 if (cancelRequested) {
                     _status.value = ExtractionTransitions.cancelled(track.id)
                     return@launch
                 }
                 if (segments == null) {
-                    _status.value = ExtractionTransitions.error(track.id, "Transcription failed")
+                    val reason = whisper.lastError?.takeIf { it.isNotBlank() }
+                        ?: "Whisper engine failed"
+                    Diagnostics.error(TAG, "Transcription failed for track ${track.id}: $reason")
+                    _status.value = ExtractionTransitions.error(track.id, reason)
                     return@launch
                 }
                 val doc = buildWhisperDoc(segments, System.currentTimeMillis(), WHISPER_MODEL_VERSION)
                 if (doc.isEmpty) {
+                    Diagnostics.warn(TAG, "Whisper found no lyrics for track ${track.id}")
                     _status.value = ExtractionTransitions.error(track.id, "No lyrics found in this song")
                     return@launch
                 }
                 repo.setLyricDoc(track.id, doc.copy(source = LyricsSource.WHISPER))
+                Diagnostics.info(TAG, "Lyrics saved for track ${track.id}: ${doc.lines.size} lines")
                 _status.value = ExtractionTransitions.done(track.id)
             } catch (e: CancellationException) {
                 _status.value = ExtractionTransitions.cancelled(track.id)
                 throw e
-            } catch (_: Throwable) {
+            } catch (e: Throwable) {
+                Diagnostics.error(TAG, "Lyrics extraction failed for track ${track.id}", e)
                 _status.value = if (cancelRequested) ExtractionTransitions.cancelled(track.id)
-                else ExtractionTransitions.error(track.id, "Transcription failed")
+                else ExtractionTransitions.error(track.id, whisperErrorText(e))
             } finally {
                 runCatching { Process.setThreadPriority(previousPriority) }
                 job = null
@@ -123,5 +154,9 @@ class LyricsExtractor(
         if (_status.value.state == ExtractionState.DONE || _status.value.state == ExtractionState.ERROR) {
             _status.value = ExtractionStatus()
         }
+    }
+
+    private companion object {
+        const val TAG = "MoodwaveWhisper"
     }
 }
