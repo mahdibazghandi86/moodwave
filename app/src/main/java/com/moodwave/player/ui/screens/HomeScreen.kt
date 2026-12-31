@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.moodwave.player.model.DailyMix
 import com.moodwave.player.model.Mood
+import com.moodwave.player.model.sanitizeMixEntries
 import com.moodwave.player.ui.PlayerViewModel
 import com.moodwave.player.ui.components.TrackRow
 import com.moodwave.player.ui.theme.AppBackground
@@ -75,7 +76,9 @@ fun HomeScreen(
         if (moodResetSignal > 0) snackbarHost.showSnackbar("Mood reset")
     }
     val byId = remember(tracks) { tracks.associateBy { it.id } }
-    val mixTracks = remember(mix, byId) { mix?.entries?.mapNotNull { byId[it.trackId] } ?: emptyList() }
+    val mixTracks = remember(mix, byId) {
+        mix?.entries?.let { sanitizeMixEntries(it) }?.mapNotNull { byId[it.trackId] } ?: emptyList()
+    }
 
     Box(Modifier.fillMaxSize()) {
     LazyColumn(
@@ -181,7 +184,7 @@ fun HomeScreen(
                     modifier = Modifier.padding(bottom = 4.dp)
                 )
             }
-            itemsIndexed(currentMix.entries, key = { _, entry -> entry.trackId }) { _, entry ->
+            itemsIndexed(currentMix.entries, key = { index, entry -> "${entry.trackId}-$index" }) { _, entry ->
                 val track = byId[entry.trackId] ?: return@itemsIndexed
                 TrackRow(
                     track = track,

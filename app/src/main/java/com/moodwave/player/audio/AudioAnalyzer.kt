@@ -9,6 +9,7 @@ import com.moodwave.player.data.AppRepository
 import com.moodwave.player.model.Track
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
@@ -60,15 +61,23 @@ class AudioAnalyzer(
     init {
         scope.launch {
             for (trackId in channel) {
-                val track = pending.remove(trackId)
-                queued.remove(trackId)
-                if (track != null) {
-                    runCatching { analyze(track) }
-                    done++
-                    if (sincePersist >= 4) flush()
-                    _status.value = AnalysisStatus(done, total, audioAnalyzed)
-                    // Go slower while music is playing, so playback never stutters.
-                    if (isPlaying()) delay(1200)
+                try {
+                    val track = pending.remove(trackId)
+                    queued.remove(trackId)
+                    if (track != null) {
+                        runCatching { analyze(track) }
+                        done++
+                        if (sincePersist >= 4) runCatching { flush() }
+                        _status.value = AnalysisStatus(done, total, audioAnalyzed)
+                        // Go slower while music is playing, so playback never stutters.
+                        if (isPlaying()) delay(1200)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // One bad song must never stop the queue or close the app.
+                    queued.remove(trackId)
+                    pending.remove(trackId)
                 }
             }
         }
@@ -153,7 +162,7 @@ class AudioAnalyzer(
     }.getOrDefault(true)
 
     private fun flush() {
-        repo.persistFeatures()
+        runCatching { repo.persistFeatures() }
         sincePersist = 0
     }
 

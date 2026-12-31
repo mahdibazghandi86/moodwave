@@ -278,23 +278,59 @@ data class AudioFeatures(
     }
 }
 
+private fun Float.finiteIn(min: Float, max: Float, fallback: Float): Float =
+    if (isFinite()) coerceIn(min, max) else fallback
+
+/**
+ * Returns a copy where every number is a finite value in its safe range.
+ * A NaN or infinite number must never reach the saved JSON or the mix math:
+ * org.json rejects it, and Kotlin rounding of NaN throws.
+ */
+fun AudioFeatures.sanitized(): AudioFeatures = copy(
+    energy = energy.finiteIn(0f, 1f, 0.5f),
+    valence = valence.finiteIn(0f, 1f, 0.5f),
+    tempo = tempo.finiteIn(30f, 300f, 110f),
+    danceability = danceability.finiteIn(0f, 1f, 0.5f),
+    acousticness = acousticness.finiteIn(0f, 1f, 0.25f),
+    brightness = brightness.finiteIn(0f, 1f, 0.5f),
+    loudnessDb = loudnessDb.finiteIn(-120f, 20f, -16f),
+    instrumentalness = instrumentalness.finiteIn(0f, 1f, 0.2f),
+    energyScore = energyScore.coerceIn(-1, 100),
+    calmScore = calmScore.coerceIn(-1, 100),
+    modelVersion = modelVersion.coerceAtLeast(0),
+    modelConfidence = modelConfidence.finiteIn(0f, 1f, 0f)
+)
+
+/**
+ * Drops repeated or invalid mix rows and non-finite scores. A saved mix can be
+ * old or damaged; a repeated song id would otherwise make the song lists in
+ * the UI crash, because every row needs a unique key.
+ */
+fun sanitizeMixEntries(entries: List<PlaylistEntry>): List<PlaylistEntry> {
+    val seen = HashSet<Long>()
+    val out = ArrayList<PlaylistEntry>(entries.size)
+    for (entry in entries) {
+        if (entry.trackId <= 0L) continue
+        if (!seen.add(entry.trackId)) continue
+        val score = if (entry.score.isFinite()) entry.score else 0f
+        out.add(if (score == entry.score) entry else entry.copy(score = score))
+    }
+    return out
+}
+
 object Moods {
     fun of(features: AudioFeatures): Mood {
-        val v = features.valence.coerceIn(0f, 1f)
-        val e = features.energy.coerceIn(0f, 1f)
-        // When the model ran, its energy and calm scores set the mood.
-        // Energetic: energy score 60 or more. Calm: calm score 60 or more
-        // AND energy score 30 or less. A model label alone is not enough:
-        // an old or wrong "Calm" label cannot win over a high energy score.
-        if (features.hasModelScores) {
-            val es = features.energyScore
-            val cs = features.calmScore
-            val label = features.moodLabel
+        val safe = features.sanitized()
+        val v = safe.valence
+        val e = safe.energy
+        if (safe.hasModelScores) {
+            val es = safe.energyScore
+            val cs = safe.calmScore
+            val label = safe.moodLabel
             when {
                 label == "Energetic" || es >= 60 -> return Mood.ENERGETIC
                 label == "Sad" && es < 55 -> return if (v < 0.45f) Mood.SAD else Mood.MELANCHOLIC
                 cs >= 60 && es <= 30 -> return Mood.CALM
-                label == "Calm" && cs >= 60 && es <= 30 -> return Mood.CALM
                 es >= 50 && cs <= 45 && v >= 0.55f -> return Mood.UPLIFTING
             }
         }

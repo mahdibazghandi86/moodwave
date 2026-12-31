@@ -22,7 +22,10 @@ object MusicLibrary {
         return ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
     }
 
-    fun loadTracks(context: Context): List<Track> {
+    fun loadTracks(context: Context): List<Track> =
+        runCatching { loadTracksUnsafe(context) }.getOrDefault(emptyList())
+
+    private fun loadTracksUnsafe(context: Context): List<Track> {
         if (!hasAudioPermission(context)) return emptyList()
         val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)

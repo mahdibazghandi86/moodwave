@@ -1,5 +1,6 @@
 package com.moodwave.player.ui.screens
 
+import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -47,6 +48,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /**
  * Edit sheet for one song: cover (tap to pick from the gallery, copied into
@@ -76,15 +79,9 @@ fun EditTrackSheet(viewModel: PlayerViewModel, track: Track, onDismiss: () -> Un
     val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch(Dispatchers.IO) {
-            runCatching {
-                val dir = File(context.filesDir, "covers").apply { mkdirs() }
-                val dest = File(dir, "${track.id}.jpg")
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    dest.outputStream().use { output -> input.copyTo(output) }
-                }
-                if (dest.exists() && dest.length() > 0L) {
-                    withContext(Dispatchers.Main) { coverPath = dest.absolutePath }
-                }
+            val saved = saveCover(context, track.id, uri)
+            if (saved != null) {
+                withContext(Dispatchers.Main) { coverPath = saved.absolutePath }
             }
         }
     }
@@ -163,6 +160,39 @@ fun EditTrackSheet(viewModel: PlayerViewModel, track: Track, onDismiss: () -> Un
                 }
             }
         }
+    }
+}
+
+/**
+ * Copies the picked image into the app folder safely: bytes go to a temp file
+ * first, the file must decode as a real image, and only then is it renamed
+ * over the old cover. A failed or killed copy never leaves a half-written
+ * cover where the app expects a valid picture.
+ */
+private fun saveCover(context: android.content.Context, trackId: Long, uri: Uri): File? {
+    val dir = File(context.filesDir, "covers").apply { mkdirs() }
+    val dest = File(dir, "$trackId.jpg")
+    val temp = File(dir, "$trackId.jpg.tmp")
+    return try {
+        if (temp.exists()) temp.delete()
+        val input = context.contentResolver.openInputStream(uri) ?: return null
+        input.use { source ->
+            temp.outputStream().use { target -> source.copyTo(target) }
+        }
+        if (temp.length() <= 0L) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(temp.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        try {
+            Files.move(temp.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } catch (_: Exception) {
+            Files.move(temp.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+        dest
+    } catch (_: Throwable) {
+        null
+    } finally {
+        if (temp.exists()) runCatching { temp.delete() }
     }
 }
 

@@ -490,7 +490,7 @@ private fun QueuePage(
                 Text("No songs in the queue.", color = Color.White.copy(alpha = 0.65f), fontSize = 13.sp)
             }
         }
-        itemsIndexed(queue, key = { _, track -> track.id }) { index, track ->
+        itemsIndexed(queue, key = { index, track -> "${track.id}-$index" }) { index, track ->
             TrackRow(
                 track = track,
                 subtitle = buildString {

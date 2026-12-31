@@ -78,7 +78,7 @@ class PlaybackManager(context: Context, private val repo: AppRepository) {
     init {
         runCatching { effects.attach(player.audioSessionId) }
         scope.launch {
-            repo.settings.collect { settings -> applySettings(settings) }
+            repo.settings.collect { settings -> runCatching { applySettings(settings) } }
         }
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -103,7 +103,7 @@ class PlaybackManager(context: Context, private val repo: AppRepository) {
         })
         scope.launch {
             while (isActive) {
-                tick()
+                runCatching { tick() }
                 delay(250)
             }
         }

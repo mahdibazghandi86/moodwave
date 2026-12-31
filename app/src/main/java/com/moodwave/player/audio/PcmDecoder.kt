@@ -144,7 +144,7 @@ object PcmDecoder {
                 if (out.size >= maxSamples) return
                 var sum = 0f
                 for (c in 0 until channels) sum += fb.get()
-                out.add((sum / channels).coerceIn(-1f, 1f))
+                out.add(safeSample(sum / channels))
             }
         } else {
             val sb = buffer.asShortBuffer()
@@ -153,10 +153,14 @@ object PcmDecoder {
                 if (out.size >= maxSamples) return
                 var sum = 0f
                 for (c in 0 until channels) sum += sb.get() / 32768f
-                out.add((sum / channels).coerceIn(-1f, 1f))
+                out.add(safeSample(sum / channels))
             }
         }
     }
+
+    /** Decoders can output NaN or out-of-range values from a broken file. Keep only real samples. */
+    private fun safeSample(value: Float): Float =
+        if (value.isFinite()) value.coerceIn(-1f, 1f) else 0f
 
     private fun resample(input: FloatArray, sourceRate: Int, targetRate: Int, maxSeconds: Int): FloatArray {
         if (sourceRate <= 0 || targetRate <= 0) return input

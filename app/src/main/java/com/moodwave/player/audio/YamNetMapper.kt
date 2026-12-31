@@ -1,6 +1,7 @@
 package com.moodwave.player.audio
 
 import com.moodwave.player.model.AudioFeatures
+import com.moodwave.player.model.sanitized
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -148,7 +149,7 @@ object YamNetMapper {
 
         fun prob(label: String): Float {
             val i = indexOf[label] ?: return 0f
-            return scores.getOrElse(i) { 0f }.coerceIn(0f, 1f)
+            return safeProbability(scores.getOrElse(i) { 0f })
         }
 
         val energyStrength = weightedStrength(scores, indexOf, energyWeights)
@@ -201,20 +202,20 @@ object YamNetMapper {
         if (size <= 0) return null
         val musicIndex = labels.indexOf("Music")
         val musicWindows = if (musicIndex in 0 until size) {
-            windows.filter { it[musicIndex].coerceIn(0f, 1f) >= MIN_MUSIC_WINDOW }
+            windows.filter { safeProbability(it[musicIndex]) >= MIN_MUSIC_WINDOW }
         } else windows
         val kept = musicWindows.ifEmpty { windows }
 
         val mean = FloatArray(size)
         for (window in kept) {
-            for (i in 0 until size) mean[i] += window[i].coerceIn(0f, 1f)
+            for (i in 0 until size) mean[i] += safeProbability(window[i])
         }
         for (i in 0 until size) mean[i] /= kept.size
 
         val topCount = max(1, (kept.size * PEAK_FRACTION).roundToInt())
         val peak = FloatArray(size)
         for (i in 0 until size) {
-            val sorted = kept.map { it[i].coerceIn(0f, 1f) }.sortedDescending()
+            val sorted = kept.map { safeProbability(it[i]) }.sortedDescending()
             val n = min(topCount, sorted.size)
             var sum = 0f
             for (k in 0 until n) sum += sorted[k]
@@ -242,11 +243,12 @@ object YamNetMapper {
      * looking energetic from one noisy model label.
      */
     fun calibrate(model: YamNetMood, base: AudioFeatures): YamNetMood {
-        val fast = ((base.tempo - 100f) / 40f).coerceIn(0f, 1f)
-        val slow = ((95f - base.tempo) / 35f).coerceIn(0f, 1f)
-        val loud = ((base.loudnessDb + 20f) / 12f).coerceIn(0f, 1f)
-        val quiet = ((-14f - base.loudnessDb) / 12f).coerceIn(0f, 1f)
-        val audioEnergy = base.energy.coerceIn(0f, 1f)
+        val safe = base.sanitized()
+        val fast = ((safe.tempo - 100f) / 40f).coerceIn(0f, 1f)
+        val slow = ((95f - safe.tempo) / 35f).coerceIn(0f, 1f)
+        val loud = ((safe.loudnessDb + 20f) / 12f).coerceIn(0f, 1f)
+        val quiet = ((-14f - safe.loudnessDb) / 12f).coerceIn(0f, 1f)
+        val audioEnergy = safe.energy.coerceIn(0f, 1f)
 
         val drive = (0.45f * fast + 0.35f * loud + 0.20f * audioEnergy).coerceIn(0f, 1f)
         val calmHint = (0.50f * slow + 0.30f * quiet + 0.20f * (1f - audioEnergy))
@@ -277,14 +279,15 @@ object YamNetMapper {
      * The scores are first calibrated with tempo and loudness.
      */
     fun mergeInto(base: AudioFeatures, model: YamNetMood): AudioFeatures {
-        val tuned = calibrate(model, base)
+        val safeBase = base.sanitized()
+        val tuned = calibrate(model, safeBase)
         val modelEnergy = tuned.energyScore.coerceIn(0, 100) / 100f
         val modelCalm = tuned.calmScore.coerceIn(0, 100) / 100f
         val keep = 1f - MODEL_WEIGHT
-        val energy = (MODEL_WEIGHT * modelEnergy + keep * base.energy).coerceIn(0f, 1f)
-        val danceability = (MODEL_WEIGHT * modelEnergy + keep * base.danceability).coerceIn(0f, 1f)
-        val acousticness = (MODEL_WEIGHT * modelCalm + keep * base.acousticness).coerceIn(0f, 1f)
-        return base.copy(
+        val energy = (MODEL_WEIGHT * modelEnergy + keep * safeBase.energy).coerceIn(0f, 1f)
+        val danceability = (MODEL_WEIGHT * modelEnergy + keep * safeBase.danceability).coerceIn(0f, 1f)
+        val acousticness = (MODEL_WEIGHT * modelCalm + keep * safeBase.acousticness).coerceIn(0f, 1f)
+        return safeBase.copy(
             energy = energy,
             danceability = danceability,
             acousticness = acousticness,
@@ -320,7 +323,7 @@ object YamNetMapper {
         val values = ArrayList<Float>()
         for ((name, weight) in weights) {
             val i = indexOf[name] ?: continue
-            val p = scores.getOrElse(i) { 0f }.coerceIn(0f, 1f) * weight
+            val p = safeProbability(scores.getOrElse(i) { 0f }) * weight
             if (p > 0f) values.add(p)
         }
         if (values.isEmpty()) return 0f
@@ -337,8 +340,13 @@ object YamNetMapper {
 
     /** Maps raw class strength 0..1 to a 0..100 score with a soft curve. */
     private fun scoreOf(raw: Float, saturation: Float): Int {
+        if (!raw.isFinite()) return 0
         val r = raw.coerceIn(0f, 1f)
         if (r <= 0f) return 0
         return ((r / (r + saturation)) * 100f).toInt().coerceIn(0, 100)
     }
+
+    /** A model output of NaN or Infinity must count as zero, never reach rounding or JSON. */
+    private fun safeProbability(value: Float): Float =
+        if (value.isFinite()) value.coerceIn(0f, 1f) else 0f
 }

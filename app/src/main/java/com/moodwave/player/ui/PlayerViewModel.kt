@@ -15,6 +15,7 @@ import com.moodwave.player.model.PlaybackSettings
 import com.moodwave.player.model.TemporaryLike
 import com.moodwave.player.model.Track
 import com.moodwave.player.model.TrackEdit
+import com.moodwave.player.model.sanitizeMixEntries
 import com.moodwave.player.model.filterDeleted
 import com.moodwave.player.model.withEdit
 import com.moodwave.player.model.forMood
@@ -56,7 +57,9 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     val trackEdits: StateFlow<Map<Long, TrackEdit>> = repo.trackEdits
     val queue: StateFlow<List<Track>> = playback.queue
     val features = MutableStateFlow<Map<Long, AudioFeatures>>(repo.featuresSnapshot())
-    val mix = MutableStateFlow<DailyMix?>(repo.loadMix()?.takeIf { it.dateIso == today() })
+    val mix = MutableStateFlow<DailyMix?>(
+        repo.loadMix()?.takeIf { it.dateIso == today() }?.let { m -> m.copy(entries = sanitizeMixEntries(m.entries)) }
+    )
     val likedIds = MutableStateFlow<Set<Long>>(emptySet())
     /** Songs in the favorites list (permanent heart). */
     val lovedIds = MutableStateFlow<Set<Long>>(emptySet())
@@ -155,6 +158,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                 // On the main thread: a playing smart mix can swap its coming songs.
                 ensureMix(recreate = false)
                 refreshLikes()
+            } catch (_: Throwable) {
+                // A broken library, storage or analysis state must never close the app.
             } finally {
                 loading.value = false
                 refreshing = false
@@ -253,19 +258,21 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         val anchor = seedTrack ?: if (keepSeed) {
             mix.value?.seedTrackId?.let { id -> all.firstOrNull { it.id == id } }
         } else null
-        val generated = SmartPlaylistEngine.generate(
-            tracks = all,
-            features = effectiveFeatures(),
-            events = repo.eventsSnapshot(),
-            likes = repo.likesSnapshot(),
-            nowMs = System.currentTimeMillis(),
-            dateIso = date,
-            seed = date.hashCode().toLong() * 31L,
-            dislikes = repo.dislikesSnapshot(),
-            seedTrack = anchor,
-            tagOverrides = repo.trackTags.value,
-            moodResetAtMs = repo.settings.value.moodResetAtMs
-        )
+        val generated = runCatching {
+            SmartPlaylistEngine.generate(
+                tracks = all,
+                features = effectiveFeatures(),
+                events = repo.eventsSnapshot(),
+                likes = repo.likesSnapshot(),
+                nowMs = System.currentTimeMillis(),
+                dateIso = date,
+                seed = date.hashCode().toLong() * 31L,
+                dislikes = repo.dislikesSnapshot(),
+                seedTrack = anchor,
+                tagOverrides = repo.trackTags.value,
+                moodResetAtMs = repo.settings.value.moodResetAtMs
+            )
+        }.getOrNull() ?: return
         repo.saveMix(generated)
         repo.saveMixLibraryIds(all.map { it.id }.toSet())
         mix.value = generated
@@ -282,18 +289,20 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         val current = mix.value ?: return emptyList()
         val all = tracks.value
         if (all.isEmpty()) return emptyList()
-        val extended = SmartPlaylistEngine.extend(
-            current = current,
-            tracks = all,
-            features = effectiveFeatures(),
-            events = repo.eventsSnapshot(),
-            likes = repo.likesSnapshot(),
-            nowMs = System.currentTimeMillis(),
-            excludeIds = repo.dislikesInMood(currentMoodForDislikes()),
-            dislikes = repo.dislikesSnapshot(),
-            tagOverrides = repo.trackTags.value,
-            moodResetAtMs = repo.settings.value.moodResetAtMs
-        )
+        val extended = runCatching {
+            SmartPlaylistEngine.extend(
+                current = current,
+                tracks = all,
+                features = effectiveFeatures(),
+                events = repo.eventsSnapshot(),
+                likes = repo.likesSnapshot(),
+                nowMs = System.currentTimeMillis(),
+                excludeIds = repo.dislikesInMood(currentMoodForDislikes()),
+                dislikes = repo.dislikesSnapshot(),
+                tagOverrides = repo.trackTags.value,
+                moodResetAtMs = repo.settings.value.moodResetAtMs
+            )
+        }.getOrNull() ?: return emptyList()
         val newEntries = extended.entries.drop(current.entries.size)
         if (newEntries.isEmpty()) return emptyList()
         repo.saveMix(extended)

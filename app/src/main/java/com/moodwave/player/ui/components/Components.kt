@@ -1,5 +1,7 @@
 package com.moodwave.player.ui.components
 
+import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.foundation.Image
@@ -71,12 +73,7 @@ fun AlbumArt(uri: String, modifier: Modifier = Modifier, corner: Dp = 6.dp, seed
     var bitmap by remember(uri) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(uri) {
         bitmap = if (uri.isBlank()) null else withContext(Dispatchers.IO) {
-            runCatching {
-                context.contentResolver.openInputStream(Uri.parse(uri))?.use { stream ->
-                    val options = BitmapFactory.Options().apply { inSampleSize = 2 }
-                    BitmapFactory.decodeStream(stream, null, options)?.asImageBitmap()
-                }
-            }.getOrNull()
+            decodeArt(context, uri)
         }
     }
     val shape = RoundedCornerShape(corner)
@@ -103,6 +100,28 @@ fun AlbumArt(uri: String, modifier: Modifier = Modifier, corner: Dp = 6.dp, seed
         }
     }
 }
+
+/**
+ * Loads album art as a small bitmap. The image size is read first and the
+ * decoder is asked for a scaled copy, so a huge cover photo (for example a
+ * 100 megapixel camera picture) cannot run out of memory. A missing or broken
+ * image returns null and the placeholder is shown.
+ */
+private fun decodeArt(context: Context, uri: String): ImageBitmap? = runCatching {
+    val parsed = Uri.parse(uri)
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    context.contentResolver.openInputStream(parsed)?.use { stream ->
+        BitmapFactory.decodeStream(stream, null, bounds)
+    }
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+    val options = BitmapFactory.Options().apply {
+        inSampleSize = ImageSizing.inSampleSize(bounds.outWidth, bounds.outHeight)
+        inPreferredConfig = Bitmap.Config.RGB_565
+    }
+    context.contentResolver.openInputStream(parsed)?.use { stream ->
+        BitmapFactory.decodeStream(stream, null, options)?.asImageBitmap()
+    }
+}.getOrNull()
 
 fun formatTime(ms: Long): String {
     val total = (ms.coerceAtLeast(0L) / 1000L).toInt()

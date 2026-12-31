@@ -422,7 +422,7 @@ object AudioFeatureExtractor {
         }
     }
 
-    private fun clamp01(v: Float): Float = v.coerceIn(0f, 1f)
+    private fun clamp01(v: Float): Float = if (v.isFinite()) v.coerceIn(0f, 1f) else 0f
 }
 
 /**
