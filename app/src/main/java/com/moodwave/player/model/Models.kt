@@ -318,6 +318,17 @@ fun sanitizeMixEntries(entries: List<PlaylistEntry>): List<PlaylistEntry> {
     return out
 }
 
+/** Pure selection rules shared by the Library and Search song lists. */
+object TrackSelectionRules {
+    /** Adds a song to the selection or removes it when it was already selected. */
+    fun toggle(selected: Set<Long>, trackId: Long): Set<Long> =
+        if (trackId in selected) selected - trackId else selected + trackId
+
+    /** Drops ids of songs that no longer exist, after a delete or a new search. */
+    fun retainExisting(selected: Set<Long>, existingIds: Set<Long>): Set<Long> =
+        selected.filterTo(HashSet()) { it in existingIds }
+}
+
 object Moods {
     fun of(features: AudioFeatures): Mood {
         val safe = features.sanitized()

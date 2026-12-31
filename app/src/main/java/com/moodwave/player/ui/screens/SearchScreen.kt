@@ -24,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,8 +41,10 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.moodwave.player.model.Mood
 import com.moodwave.player.ui.PlayerViewModel
-import com.moodwave.player.ui.components.TrackRow
+import com.moodwave.player.ui.components.SelectableTrackRow
+import com.moodwave.player.ui.components.TrackSelectionPanel
 import com.moodwave.player.ui.components.WaveChip
+import com.moodwave.player.ui.components.rememberTrackSelectionState
 import com.moodwave.player.ui.theme.AppBackground
 import com.moodwave.player.ui.theme.SpotifyGreen
 import com.moodwave.player.ui.theme.TextSecondary
@@ -66,11 +69,23 @@ fun SearchScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
     val features by viewModel.features.collectAsStateWithLifecycle()
     val currentTrack by viewModel.currentTrack.collectAsStateWithLifecycle()
     val results = remember(query, mood, tracks, features) { viewModel.search(query, mood) }
+    // Long-press selection: same bar and sheets as Your Library.
+    val selection = rememberTrackSelectionState()
+    val selecting = selection.selecting
+    val selectedIds = selection.selectedIds
+
+    // A new search starts with a clean selection.
+    LaunchedEffect(query, mood) { selection.clear() }
+
+    // After a delete or an edit the results change; drop songs that are gone.
+    LaunchedEffect(results) { selection.retainExisting(results) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(AppBackground)
+            // Tap outside the results cancels the selection.
+            .clickable(enabled = selecting) { selection.clear() }
             .padding(horizontal = 16.dp)
     ) {
         Spacer(Modifier.height(8.dp))
@@ -140,17 +155,26 @@ fun SearchScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
             Text(label, color = TextSecondary, fontSize = 12.sp, modifier = Modifier.padding(bottom = 4.dp))
             LazyColumn(Modifier.weight(1f)) {
                 items(results, key = { it.id }) { track ->
-                    TrackRow(
+                    SelectableTrackRow(
                         track = track,
                         subtitle = "${track.artist} · ${viewModel.tagsOf(track).joinToString(" · ")}",
-                        isCurrent = currentTrack?.id == track.id
-                    ) {
-                        viewModel.playFromList(results, track.id)
-                        onOpenPlayer()
-                    }
+                        selected = track.id in selectedIds,
+                        selecting = selecting,
+                        isCurrent = currentTrack?.id == track.id,
+                        onSelect = { selection.toggle(track.id) },
+                        onOpen = {
+                            viewModel.playFromList(results, track.id)
+                            onOpenPlayer()
+                        }
+                    )
                 }
                 item { Spacer(Modifier.height(16.dp)) }
             }
+            TrackSelectionPanel(
+                viewModel = viewModel,
+                selection = selection,
+                tracks = results
+            )
         }
     }
 }
