@@ -351,78 +351,102 @@ private fun PlayerPage(
 
         Row(
             modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            if (speedInfo.isNotBlank()) {
+            // Left side: lyrics in the left corner, with the speed chip next to it when active.
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Start
+            ) {
+                IconButton(onClick = onLyrics, modifier = Modifier.size(44.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.Lyrics,
+                        contentDescription = "Lyrics",
+                        tint = if (lyricsOpen) SpotifyGreen else Color.White,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+                if (speedInfo.isNotBlank()) {
+                    Spacer(Modifier.width(4.dp))
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Color.White.copy(alpha = 0.16f))
+                                .clickable { onSettings() }
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = speedInfo,
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+            // Center group: previous, play/pause, next. Equal side weights keep play/pause centered.
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { viewModel.playback.previous() }, modifier = Modifier.size(46.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.SkipPrevious,
+                        contentDescription = "Previous",
+                        tint = Color.White,
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(Color.White.copy(alpha = 0.16f))
-                        .clickable { onSettings() }
-                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                        .size(58.dp)
+                        .clip(CircleShape)
+                        .background(Color.White)
+                        .clickable { viewModel.playback.togglePlayPause() },
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(speedInfo, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = if (isPlaying) "Pause" else "Play",
+                        tint = Color.Black,
+                        modifier = Modifier.size(32.dp)
+                    )
                 }
-            } else {
-                Spacer(Modifier.width(40.dp))
+                IconButton(onClick = { viewModel.playback.next() }, modifier = Modifier.size(46.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.SkipNext,
+                        contentDescription = "Next",
+                        tint = Color.White,
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
             }
-            IconButton(onClick = { viewModel.playback.previous() }, modifier = Modifier.size(46.dp)) {
-                Icon(
-                    imageVector = Icons.Default.SkipPrevious,
-                    contentDescription = "Previous",
-                    tint = Color.White,
-                    modifier = Modifier.size(32.dp)
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .size(58.dp)
-                    .clip(CircleShape)
-                    .background(Color.White)
-                    .clickable { viewModel.playback.togglePlayPause() },
-                contentAlignment = Alignment.Center
+            // Right side: play mode button in the right corner.
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.End
             ) {
-                Icon(
-                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                    contentDescription = if (isPlaying) "Pause" else "Play",
-                    tint = Color.Black,
-                    modifier = Modifier.size(32.dp)
-                )
-            }
-            IconButton(onClick = { viewModel.playback.next() }, modifier = Modifier.size(46.dp)) {
-                Icon(
-                    imageVector = Icons.Default.SkipNext,
-                    contentDescription = "Next",
-                    tint = Color.White,
-                    modifier = Modifier.size(32.dp)
-                )
-            }
-            // Lyrics button on the right side of the play/pause row, next to the play mode button.
-            IconButton(onClick = onLyrics, modifier = Modifier.size(44.dp)) {
-                Icon(
-                    imageVector = Icons.Default.Lyrics,
-                    contentDescription = "Lyrics",
-                    tint = if (lyricsOpen) SpotifyGreen else Color.White,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
-            // Play mode button in the right corner, in line with play/pause and
-            // the same margin as the controls above it.
-            IconButton(onClick = onPlayMode, modifier = Modifier.size(44.dp)) {
-                Icon(
-                    imageVector = when (playMode) {
-                        PlayMode.OFF, PlayMode.SHUFFLE -> Icons.Default.Shuffle
-                        PlayMode.REPEAT_ONE -> Icons.Default.RepeatOne
-                    },
-                    contentDescription = when (playMode) {
-                        PlayMode.OFF -> "Shuffle off. Tap for shuffle"
-                        PlayMode.SHUFFLE -> "Shuffle on. Tap for repeat one"
-                        PlayMode.REPEAT_ONE -> "Repeat one. Tap to turn off"
-                    },
-                    tint = if (playMode.isActive) SpotifyGreen else Color.White,
-                    modifier = Modifier.size(24.dp)
-                )
+                IconButton(onClick = onPlayMode, modifier = Modifier.size(44.dp)) {
+                    Icon(
+                        imageVector = when (playMode) {
+                            PlayMode.OFF, PlayMode.SHUFFLE -> Icons.Default.Shuffle
+                            PlayMode.REPEAT_ONE -> Icons.Default.RepeatOne
+                        },
+                        contentDescription = when (playMode) {
+                            PlayMode.OFF -> "Shuffle off. Tap for shuffle"
+                            PlayMode.SHUFFLE -> "Shuffle on. Tap for repeat one"
+                            PlayMode.REPEAT_ONE -> "Repeat one. Tap to turn off"
+                        },
+                        tint = if (playMode.isActive) SpotifyGreen else Color.White,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
             }
         }
 
