@@ -17,8 +17,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -40,9 +42,11 @@ import com.moodwave.player.ui.theme.AppBackground
 import com.moodwave.player.ui.theme.SpotifyGreen
 import com.moodwave.player.ui.theme.TextSecondary
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
     val tracks by viewModel.tracks.collectAsStateWithLifecycle()
+    val loading by viewModel.loading.collectAsStateWithLifecycle()
     val lovedIds by viewModel.lovedIds.collectAsStateWithLifecycle()
     val likeCounts by viewModel.likeCounts.collectAsStateWithLifecycle()
     val filter by viewModel.libraryFilter.collectAsStateWithLifecycle()
@@ -105,20 +109,29 @@ fun LibraryScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
         }
         Spacer(Modifier.height(8.dp))
 
-        if (shown.isEmpty()) {
-            Spacer(Modifier.height(24.dp))
-            Text(
-                text = when {
-                    tracks.isEmpty() -> "No songs here yet. Allow music access on the Home tab."
-                    filter == LibraryFilter.LIKED -> "No liked songs yet. Tap the heart in the player to add one."
-                    else -> "No songs here yet."
-                },
-                color = TextSecondary,
-                fontSize = 13.sp
-            )
-        } else {
-            LazyColumn(Modifier.weight(1f)) {
-                items(shown, key = { it.id }) { track ->
+        // Pull down at the top of the list to scan the phone for new songs again.
+        // The standard refresh indicator stays while the scan is running.
+        PullToRefreshBox(
+            isRefreshing = loading,
+            onRefresh = { viewModel.refresh() },
+            modifier = Modifier.weight(1f)
+        ) {
+            LazyColumn(Modifier.fillMaxSize()) {
+                if (shown.isEmpty()) {
+                    item {
+                        Spacer(Modifier.height(24.dp))
+                        Text(
+                            text = when {
+                                tracks.isEmpty() -> "No songs here yet. Allow music access on the Home tab."
+                                filter == LibraryFilter.LIKED -> "No liked songs yet. Tap the heart in the player to add one."
+                                else -> "No songs here yet."
+                            },
+                            color = TextSecondary,
+                            fontSize = 13.sp
+                        )
+                    }
+                } else {
+                    items(shown, key = { it.id }) { track ->
                     val liked = track.id in lovedIds
                     val selected = track.id in selectedIds
                     val likeBadge: (@Composable () -> Unit)? = if (liked) {
@@ -153,8 +166,9 @@ fun LibraryScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
                             onOpenPlayer()
                         }
                     )
+                    }
+                    item { Spacer(Modifier.height(16.dp)) }
                 }
-                item { Spacer(Modifier.height(16.dp)) }
             }
         }
 

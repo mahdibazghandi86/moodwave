@@ -14,12 +14,16 @@ import com.moodwave.player.model.MoodDislike
 import com.moodwave.player.model.PlaybackSettings
 import com.moodwave.player.model.TemporaryLike
 import com.moodwave.player.model.Track
+import com.moodwave.player.model.RefreshGate
 import com.moodwave.player.model.TrackEdit
+import com.moodwave.player.model.buildLibraryTracks
+import com.moodwave.player.model.planLibraryRefresh
 import com.moodwave.player.model.sanitizeMixEntries
 import com.moodwave.player.model.filterDeleted
 import com.moodwave.player.model.withEdit
 import com.moodwave.player.model.forMood
 import com.moodwave.player.smart.SmartPlaylistEngine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -79,7 +83,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     val positionMs: StateFlow<Long> = playback.positionMs
     val durationMs: StateFlow<Long> = playback.durationMs
 
-    private var refreshing = false
+    /** Only one library scan runs at a time; a second pull-to-refresh is ignored. */
+    private val refreshGate = RefreshGate()
 
     init {
         playback.setQueueEndedListener { extendForQueue() }
@@ -122,47 +127,67 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refresh() {
-        if (refreshing) return
         val app = getApplication<Application>()
         if (!MusicLibrary.hasAudioPermission(app)) {
             hasPermission.value = false
             return
         }
+        // A scan that is already running stays in charge: no second scan starts.
+        if (!refreshGate.tryStart()) return
         hasPermission.value = true
-        refreshing = true
         viewModelScope.launch {
             loading.value = true
             try {
                 val scanned = withContext(Dispatchers.IO) { MusicLibrary.loadTracks(app) }
-                // Post-processing and mix building over the whole library are heavy;
-                // on a large library doing them on the main thread freezes the screen.
+                // Post-processing over the whole library is heavy; keep it off the main thread.
+                val plan = withContext(Dispatchers.Default) {
+                    planLibraryRefresh(
+                        scanned = scanned,
+                        deleted = repo.deletedSnapshot(),
+                        edits = repo.trackEditsSnapshot(),
+                        features = repo.featuresSnapshot(),
+                        modelVersion = com.moodwave.player.audio.YamNetMapper.MODEL_VERSION,
+                        coverExists = { path -> java.io.File(path).isFile }
+                    )
+                }
+                // Permission may have gone away while scanning: keep the old list.
+                if (!MusicLibrary.hasAudioPermission(app)) {
+                    hasPermission.value = false
+                    return@launch
+                }
                 withContext(Dispatchers.Default) {
-                    // Deleted songs never come back, edited songs show edited values.
-                    rawTracks = presentTracks(scanned)
+                    // Every new song gets heuristic features immediately so the mix can be built fast.
+                    // Existing songs keep their saved features, likes, tags and edits.
+                    if (plan.missingFeatures.isNotEmpty()) {
+                        repo.putFeatures(
+                            plan.missingFeatures.associate { it.id to HeuristicFeatures.fromTrack(it) },
+                            persist = true
+                        )
+                    }
+                    // Only new songs, unfinished songs and songs from an older model are analyzed.
+                    analyzer.enqueue(plan.toAnalyze)
+                    // Replace the list only after the plan is ready, so an error keeps the old list.
+                    rawTracks = plan.visibleTracks
                     applyFolderFilter()
-                    // Every song gets heuristic features immediately so the mix can be built fast.
-                    val current = repo.featuresSnapshot()
-                    val missing = rawTracks.filter { it.id !in current }
-                    if (missing.isNotEmpty()) {
-                        repo.putFeatures(missing.associate { it.id to HeuristicFeatures.fromTrack(it) }, persist = true)
-                    }
-                    // Songs with no analysis, or with an older model version, get one analysis pass.
-                    val toAnalyze = rawTracks.filter { track ->
-                        val f = repo.featureOf(track.id)
-                        f == null || !f.analyzed ||
-                            f.modelVersion < com.moodwave.player.audio.YamNetMapper.MODEL_VERSION
-                    }
-                    analyzer.enqueue(toAnalyze)
                     features.value = repo.featuresSnapshot()
                 }
                 // On the main thread: a playing smart mix can swap its coming songs.
                 ensureMix(recreate = false)
                 refreshLikes()
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Throwable) {
-                // A broken library, storage or analysis state must never close the app.
+                // Keep the old list and tell the user in a short message.
+                runCatching {
+                    android.widget.Toast.makeText(
+                        app,
+                        "Could not refresh the library",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
             } finally {
                 loading.value = false
-                refreshing = false
+                refreshGate.finish()
             }
         }
     }
@@ -201,23 +226,13 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
      * The songs the app shows: scanned songs minus deleted ones, with display
      * overrides (title, artist, cover) applied when the cover file still exists.
      */
-    private fun presentTracks(scanned: List<Track>): List<Track> {
-        val deleted = repo.deletedSnapshot()
-        val visible = filterDeleted(scanned, deleted)
-        if (visible.none { repo.trackEditOf(it.id) != null }) return visible
-        return visible.map { track ->
-            val rawEdit = repo.trackEditOf(track.id) ?: return@map track
-            // Old saved edits may still hold site junk; clean them on the way out too.
-            val edit = rawEdit.copy(
-                title = com.moodwave.player.model.TrackNameCleaner.clean(rawEdit.title),
-                artist = com.moodwave.player.model.TrackNameCleaner.clean(rawEdit.artist)
-            )
-            val artUri = if (edit.coverPath.isNotBlank() && java.io.File(edit.coverPath).exists()) {
-                "file://" + edit.coverPath
-            } else ""
-            track.withEdit(edit, artUri)
-        }
-    }
+    private fun presentTracks(scanned: List<Track>): List<Track> =
+        buildLibraryTracks(
+            scanned = scanned,
+            deleted = repo.deletedSnapshot(),
+            edits = repo.trackEditsSnapshot(),
+            coverExists = { path -> java.io.File(path).isFile }
+        )
 
     private fun applyFolderFilter() {
         val disabled = repo.disabledFolders.value

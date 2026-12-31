@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.BatteryManager
 import com.moodwave.player.data.AppRepository
 import com.moodwave.player.model.Track
+import com.moodwave.player.model.needsAudioAnalysis
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
@@ -89,8 +90,7 @@ class AudioAnalyzer(
      */
     fun enqueue(tracks: List<Track>) {
         val targets = tracks.filter { track ->
-            val existing = repo.featureOf(track.id)
-            existing == null || !existing.analyzed || existing.modelVersion < YamNetMapper.MODEL_VERSION
+            needsAudioAnalysis(repo.featureOf(track.id), YamNetMapper.MODEL_VERSION)
         }
         val added = ArrayList<Track>()
         for (track in targets) {
