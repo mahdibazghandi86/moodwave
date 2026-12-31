@@ -2,6 +2,7 @@ package com.moodwave.player.model
 
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.random.Random
 
 enum class Mood(val label: String) {
     SAD("Sad"),
@@ -456,6 +457,80 @@ object EqualizerPresets {
     )
 }
 
+/** Play order from the player button: normal list, shuffle, or repeat one song. */
+enum class PlayMode {
+    OFF,
+    SHUFFLE,
+    REPEAT_ONE;
+
+    /** One tap moves on: off -> shuffle -> repeat one -> off. */
+    fun next(): PlayMode = when (this) {
+        OFF -> SHUFFLE
+        SHUFFLE -> REPEAT_ONE
+        REPEAT_ONE -> OFF
+    }
+
+    /** True when the mode changes playback (shuffle or repeat one). */
+    val isActive: Boolean get() = this != OFF
+}
+
+/** Reads a saved mode name; an old or broken value falls back to the normal list. */
+fun playModeFromName(name: String?): PlayMode =
+    PlayMode.entries.firstOrNull { it.name == name } ?: PlayMode.OFF
+
+/**
+ * Pure rules for the three play modes. They have no Android types, so tests
+ * check the three-state cycle, the shuffle order, and which song comes next
+ * or before in each mode.
+ */
+object PlayModeRules {
+    /**
+     * Shuffle order for a queue of [size] songs: a random permutation where the
+     * current song stays first. So the current song does not repeat right away,
+     * and every other song in the queue plays before the shuffle ends.
+     */
+    fun shuffleOrder(size: Int, currentIndex: Int, random: Random = Random.Default): List<Int> {
+        if (size <= 0) return emptyList()
+        val current = currentIndex.coerceIn(0, size - 1)
+        val rest = (0 until size).filter { it != current }.toMutableList()
+        for (i in rest.lastIndex downTo 1) {
+            val j = random.nextInt(i + 1)
+            val swap = rest[i]
+            rest[i] = rest[j]
+            rest[j] = swap
+        }
+        return listOf(current) + rest
+    }
+
+    /** Index of the next song for the mode, or null when the queue has no next song. */
+    fun nextIndex(mode: PlayMode, currentIndex: Int, size: Int, order: List<Int>): Int? {
+        if (size <= 0) return null
+        val current = currentIndex.coerceIn(0, size - 1)
+        return when (mode) {
+            PlayMode.REPEAT_ONE -> current
+            PlayMode.OFF -> if (current < size - 1) current + 1 else null
+            PlayMode.SHUFFLE -> {
+                val pos = order.indexOf(current)
+                if (pos in 0 until order.lastIndex) order[pos + 1] else null
+            }
+        }
+    }
+
+    /** Index of the previous song for the mode, or null when there is no previous song. */
+    fun previousIndex(mode: PlayMode, currentIndex: Int, size: Int, order: List<Int>): Int? {
+        if (size <= 0) return null
+        val current = currentIndex.coerceIn(0, size - 1)
+        return when (mode) {
+            PlayMode.REPEAT_ONE -> current
+            PlayMode.OFF -> if (current > 0) current - 1 else null
+            PlayMode.SHUFFLE -> {
+                val pos = order.indexOf(current)
+                if (pos > 0) order[pos - 1] else null
+            }
+        }
+    }
+}
+
 data class PlaybackSettings(
     val speed: Float = 1f,
     val pitchSemitones: Float = 0f,
@@ -470,7 +545,9 @@ data class PlaybackSettings(
     /** Accent color key for the theme (see Theme.kt accent colors). */
     val accent: String = "green",
     /** When the mood was last reset. 0 means never. Listening before this counts little. */
-    val moodResetAtMs: Long = 0L
+    val moodResetAtMs: Long = 0L,
+    /** Play order from the player button. Saved with the other settings. */
+    val playMode: PlayMode = PlayMode.OFF
 ) {
     val pitchFactor: Float get() = 2.0.pow(pitchSemitones / 12.0).toFloat()
     val isDefault: Boolean

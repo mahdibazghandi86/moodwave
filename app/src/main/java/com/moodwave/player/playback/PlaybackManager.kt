@@ -13,12 +13,15 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ShuffleOrder
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.moodwave.player.data.AppRepository
 import com.moodwave.player.model.EventKind
 import com.moodwave.player.model.PlayEvent
+import com.moodwave.player.model.PlayMode
+import com.moodwave.player.model.PlayModeRules
 import com.moodwave.player.model.PlaybackSettings
 import com.moodwave.player.model.Track
 import kotlinx.coroutines.CoroutineScope
@@ -72,6 +75,10 @@ class PlaybackManager(context: Context, private val repo: AppRepository) {
     private var lastDuration = 0L
     private var endedHandled = false
     private var onQueueEnded: (() -> List<Track>)? = null
+    /** Current play order from the shared settings. OFF = normal list order. */
+    private var playMode = PlayMode.OFF
+    /** Indices in shuffle order for the current queue; kept in sync with ExoPlayer. */
+    private var shuffleOrder: List<Int> = emptyList()
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
 
@@ -162,6 +169,7 @@ class PlaybackManager(context: Context, private val repo: AppRepository) {
         activeFinalized = true
         endedHandled = false
         player.setMediaItems(tracks.map { toMediaItem(it) }, safeIndex, 0L)
+        if (playMode == PlayMode.SHUFFLE) applyShuffleOrder(tracks.size, safeIndex)
         player.prepare()
         ensurePlaybackService()
         player.play()
@@ -184,6 +192,13 @@ class PlaybackManager(context: Context, private val repo: AppRepository) {
     fun next() {
         syncPosition()
         finishActive()
+        if (playMode == PlayMode.REPEAT_ONE && player.mediaItemCount > 0) {
+            // Repeat one: the same song starts again from the beginning.
+            val index = player.currentMediaItemIndex
+            val same = PlayModeRules.nextIndex(playMode, index, player.mediaItemCount, shuffleOrder) ?: index
+            restartAt(same)
+            return
+        }
         if (player.hasNextMediaItem()) {
             player.seekToNextMediaItem()
             player.play()
@@ -208,6 +223,12 @@ class PlaybackManager(context: Context, private val repo: AppRepository) {
         }
         if (player.mediaItemCount == 0) return
         finishActive()
+        if (playMode == PlayMode.REPEAT_ONE) {
+            // Repeat one: previous starts the same song again.
+            val index = player.currentMediaItemIndex
+            restartAt(index)
+            return
+        }
         if (player.hasPreviousMediaItem()) {
             player.seekToPreviousMediaItem()
         } else {
@@ -228,6 +249,9 @@ class PlaybackManager(context: Context, private val repo: AppRepository) {
         if (tracks.isEmpty()) return
         _queue.value = _queue.value + tracks
         player.addMediaItems(tracks.map { toMediaItem(it) })
+        if (playMode == PlayMode.SHUFFLE) {
+            applyShuffleOrder(_queue.value.size, player.currentMediaItemIndex)
+        }
     }
 
     /**
@@ -252,6 +276,9 @@ class PlaybackManager(context: Context, private val repo: AppRepository) {
         if (count > index + 1) player.removeMediaItems(index + 1, count)
         if (tail.isNotEmpty()) player.addMediaItems(tail.map { toMediaItem(it) })
         _queue.value = prefix + tail
+        if (playMode == PlayMode.SHUFFLE) {
+            applyShuffleOrder(_queue.value.size, player.currentMediaItemIndex)
+        }
     }
 
     /**
@@ -318,6 +345,45 @@ class PlaybackManager(context: Context, private val repo: AppRepository) {
             )
         }
         effects.apply(settings)
+        applyPlayMode(settings.playMode)
+    }
+
+    /** Applies shuffle or repeat one to ExoPlayer from the shared play mode. */
+    private fun applyPlayMode(mode: PlayMode) {
+        val wasShuffle = playMode == PlayMode.SHUFFLE
+        playMode = mode
+        runCatching {
+            player.repeatMode = if (mode == PlayMode.REPEAT_ONE) {
+                Player.REPEAT_MODE_ONE
+            } else {
+                Player.REPEAT_MODE_OFF
+            }
+            player.shuffleModeEnabled = mode == PlayMode.SHUFFLE
+        }
+        if (mode == PlayMode.SHUFFLE && (!wasShuffle || shuffleOrder.size != player.mediaItemCount)) {
+            applyShuffleOrder(player.mediaItemCount, player.currentMediaItemIndex)
+        }
+    }
+
+    /** Builds a new random order with the current song first and gives it to ExoPlayer. */
+    private fun applyShuffleOrder(count: Int, current: Int) {
+        if (count <= 0) {
+            shuffleOrder = emptyList()
+            return
+        }
+        val index = current.coerceIn(0, count - 1)
+        shuffleOrder = PlayModeRules.shuffleOrder(count, index)
+        val order = ShuffleOrder.DefaultShuffleOrder(shuffleOrder.toIntArray(), System.nanoTime())
+        runCatching { player.setShuffleOrder(order) }
+    }
+
+    /** Starts the song at [index] from the beginning and records a new play. */
+    private fun restartAt(index: Int) {
+        val safe = index.coerceIn(0, (player.mediaItemCount - 1).coerceAtLeast(0))
+        player.seekTo(safe, 0L)
+        player.play()
+        val track = _queue.value.getOrNull(safe)
+        if (track != null) startActive(track)
     }
 
     private fun tick() {

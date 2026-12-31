@@ -11,6 +11,7 @@ import com.moodwave.player.model.MoodDislike
 import com.moodwave.player.model.PlayEvent
 import com.moodwave.player.model.DeletedSong
 import com.moodwave.player.model.PlaybackSettings
+import com.moodwave.player.model.playModeFromName
 import com.moodwave.player.model.PlaylistEntry
 import com.moodwave.player.model.TemporaryLike
 import com.moodwave.player.model.Track
@@ -593,7 +594,8 @@ class AppRepository(context: Context) {
                 preset = o.optString("preset", "Flat"),
                 eqEnabled = o.optBoolean("eqOn", false),
                 accent = o.optString("accent", "green"),
-                moodResetAtMs = o.optLong("moodResetAtMs", 0L)
+                moodResetAtMs = o.optLong("moodResetAtMs", 0L),
+                playMode = playModeFromName(o.optString("playMode", "OFF"))
             )
         }
         section(KEY_MIX) { raw ->
@@ -736,6 +738,7 @@ class AppRepository(context: Context) {
             .put("eqOn", s.eqEnabled)
             .put("accent", s.accent)
             .put("moodResetAtMs", s.moodResetAtMs)
+            .put("playMode", s.playMode.name)
     }
 
     private fun persistSets() {

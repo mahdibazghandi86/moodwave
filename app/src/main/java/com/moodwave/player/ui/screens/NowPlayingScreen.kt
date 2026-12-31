@@ -26,11 +26,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RepeatOne
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.ThumbDown
@@ -39,8 +40,6 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
@@ -49,7 +48,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,9 +58,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.moodwave.player.audio.HeuristicFeatures
+import com.moodwave.player.model.PlayMode
 import com.moodwave.player.ui.PlayerViewModel
 import com.moodwave.player.ui.components.AlbumArt
 import com.moodwave.player.ui.components.TrackRow
@@ -97,8 +95,6 @@ fun NowPlayingScreen(viewModel: PlayerViewModel, onClose: () -> Unit) {
     var showSettings by remember { mutableStateOf(false) }
     var showLyrics by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableStateOf<Float?>(null) }
-    val snackbarHost = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
     val mood = remember(current.id, features, moodOverrides) { viewModel.moodOf(current) }
     val gradient = moodGradient(mood)
     val similar = remember(current.id, tracks, features, moodOverrides, dislikes) { viewModel.similarFor(current) }
@@ -158,19 +154,6 @@ fun NowPlayingScreen(viewModel: PlayerViewModel, onClose: () -> Unit) {
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                IconButton(
-                    onClick = {
-                        if (viewModel.startSmartMixFromCurrent()) {
-                            scope.launch { snackbarHost.showSnackbar("Smart mix started from this song") }
-                        }
-                    }
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.AutoAwesome,
-                        contentDescription = "Smart mix from this song",
-                        tint = Color.White
-                    )
-                }
                 IconButton(onClick = { showSettings = true }) {
                     Icon(
                         imageVector = Icons.Default.Tune,
@@ -209,10 +192,14 @@ fun NowPlayingScreen(viewModel: PlayerViewModel, onClose: () -> Unit) {
                         isSmart = isSmart,
                         speedInfo = speedInfo,
                         hasLyric = lyric != null,
+                        playMode = settings.playMode,
                         onLove = { viewModel.addLike(current.id) },
                         onSignal = { viewModel.toggleSignal(current.id) },
                         onLyrics = { showLyrics = true },
-                        onSettings = { showSettings = true }
+                        onSettings = { showSettings = true },
+                        onPlayMode = {
+                            viewModel.updateSettings { s -> s.copy(playMode = s.playMode.next()) }
+                        }
                     )
                     1 -> QueuePage(
                         viewModel = viewModel,
@@ -230,10 +217,6 @@ fun NowPlayingScreen(viewModel: PlayerViewModel, onClose: () -> Unit) {
                 }
             }
         }
-        SnackbarHost(
-            hostState = snackbarHost,
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp)
-        )
     }
 
     if (showSettings) {
@@ -281,7 +264,9 @@ private fun PlayerPage(
     onLove: () -> Unit,
     onSignal: () -> Unit,
     onLyrics: () -> Unit,
-    onSettings: () -> Unit
+    onSettings: () -> Unit,
+    playMode: PlayMode,
+    onPlayMode: () -> Unit
 ) {
     Column(
         modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp)
@@ -427,7 +412,23 @@ private fun PlayerPage(
                     modifier = Modifier.size(38.dp)
                 )
             }
-            Spacer(Modifier.width(64.dp))
+            // Play mode button in the right corner, in line with play/pause and
+            // the same margin as the controls above it.
+            IconButton(onClick = onPlayMode, modifier = Modifier.size(56.dp)) {
+                Icon(
+                    imageVector = when (playMode) {
+                        PlayMode.OFF, PlayMode.SHUFFLE -> Icons.Default.Shuffle
+                        PlayMode.REPEAT_ONE -> Icons.Default.RepeatOne
+                    },
+                    contentDescription = when (playMode) {
+                        PlayMode.OFF -> "Shuffle off. Tap for shuffle"
+                        PlayMode.SHUFFLE -> "Shuffle on. Tap for repeat one"
+                        PlayMode.REPEAT_ONE -> "Repeat one. Tap to turn off"
+                    },
+                    tint = if (playMode.isActive) SpotifyGreen else Color.White,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
         }
 
         Row(
