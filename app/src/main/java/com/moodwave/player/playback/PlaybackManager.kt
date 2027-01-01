@@ -8,6 +8,7 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import com.moodwave.player.Diagnostics
+import com.moodwave.player.FeatureFlags
 import com.moodwave.player.audio.separation.StemMixAudioProcessor
 import com.moodwave.player.audio.separation.VocalSeparationEngine
 import com.moodwave.player.model.clampVocalGain
@@ -466,14 +467,17 @@ class PlaybackManager(
         effects.apply(settings)
         applyPlayMode(settings.playMode)
         currentSettings = settings
-        stemProcessor.vocalGain = clampVocalGain(settings.vocalGain)
-        stemProcessor.musicGain = clampVocalGain(settings.musicGain)
-        runCatching { syncSeparation() }
-            .onFailure { Diagnostics.error(TAG, "Could not sync separation", it) }
+        if (FeatureFlags.VOCAL_SEPARATION) {
+            stemProcessor.vocalGain = clampVocalGain(settings.vocalGain)
+            stemProcessor.musicGain = clampVocalGain(settings.musicGain)
+            runCatching { syncSeparation() }
+                .onFailure { Diagnostics.error(TAG, "Could not sync separation", it) }
+        }
     }
 
     /** Chooses the cached stem file only when separation is on, ready and valid. */
     private fun mediaUri(track: Track): Uri {
+        if (!FeatureFlags.VOCAL_SEPARATION) return Uri.parse(track.uri)
         val settings = currentSettings
         val installed = separationEngine.modelStore.isInstalled()
         val cacheValid = separationEngine.cache.hasValid(track)
@@ -486,6 +490,7 @@ class PlaybackManager(
 
     /** Starts or stops separation work for the current and next song when the need changes. */
     private fun syncSeparation() {
+        if (!FeatureFlags.VOCAL_SEPARATION) return
         val settings = currentSettings
         val installed = separationEngine.modelStore.isInstalled()
         val queueList = _queue.value
@@ -532,6 +537,7 @@ class PlaybackManager(
      * resume the same song with its original file. Returns true when handled.
      */
     private fun fallbackToOriginalOnStemError(): Boolean {
+        if (!FeatureFlags.VOCAL_SEPARATION) return false
         val index = player.currentMediaItemIndex
         val track = _queue.value.getOrNull(index) ?: activeTrack ?: return false
         val currentUri = player.currentMediaItem?.localConfiguration?.uri ?: return false

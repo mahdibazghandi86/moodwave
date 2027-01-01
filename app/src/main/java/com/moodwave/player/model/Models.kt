@@ -608,7 +608,11 @@ data class PlaybackSettings(
     /** Vocal slider: 0..1 (0%..100%). */
     val vocalGain: Float = 1f,
     /** Music (beat) slider: 0..1 (0%..100%). */
-    val musicGain: Float = 1f
+    val musicGain: Float = 1f,
+    /** Whisper model key: base, small or medium. */
+    val whisperModel: String = "base",
+    /** Explicit lyrics language code: fa or en. No auto-detection. */
+    val whisperLanguage: String = "fa"
 ) {
     val pitchFactor: Float get() = 2.0.pow(pitchSemitones / 12.0).toFloat()
     val isDefault: Boolean

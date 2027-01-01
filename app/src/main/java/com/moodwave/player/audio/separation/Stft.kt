@@ -141,6 +141,25 @@ class Stft(val nFft: Int, val hop: Int) {
     }
 }
 
+/**
+ * Adds one synthesis frame to the vocal and music overlap-add buffers.
+ * [vocalWindowed] is the inverse FFT of the model spectrum (already
+ * windowed by analysis); [mix] is the original unwindowed sample. Both
+ * outputs then go through the synthesis window, so the two stems add up to
+ * the original mix.
+ */
+fun accumulateStemSample(
+    mix: Float,
+    vocalWindowed: Float,
+    window: Float,
+    vocalOut: FloatArray,
+    musicOut: FloatArray,
+    index: Int
+) {
+    vocalOut[index] += vocalWindowed * window
+    musicOut[index] += (mix * window - vocalWindowed) * window
+}
+
 /** Reconstructs a mono signal from a list of STFT frames (used by tests and small buffers). */
 fun istftFrames(stft: Stft, spectraRe: Array<FloatArray>, spectraIm: Array<FloatArray>, sampleCount: Int): FloatArray {
     val out = FloatArray(sampleCount)

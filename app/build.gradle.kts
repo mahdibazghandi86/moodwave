@@ -23,12 +23,26 @@ android {
         applicationId = "com.moodwave.player"
         minSdk = 26
         targetSdk = 36
-        versionCode = 35
-        versionName = "1.5.1"
+        versionCode = 36
+        versionName = "1.5.2"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    flavorDimensions += "edition"
+    productFlavors {
+        create("full") {
+            dimension = "edition"
+            applicationId = "com.moodwave.player"
+        }
+        create("heliad") {
+            dimension = "edition"
+            applicationId = "com.moodwave.heliad"
+            versionCode = 1
+            versionName = "1.0.0"
+        }
     }
 
     signingConfigs {

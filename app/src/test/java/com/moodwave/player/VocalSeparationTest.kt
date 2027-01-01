@@ -1,6 +1,9 @@
 package com.moodwave.player
 
+import androidx.media3.common.C
+import androidx.media3.common.audio.AudioProcessor
 import com.moodwave.player.audio.separation.StemCache
+import com.moodwave.player.audio.separation.StemMixAudioProcessor
 import com.moodwave.player.audio.separation.StemWav
 import com.moodwave.player.audio.separation.StemWavWriter
 import com.moodwave.player.model.MDX_CHUNK_FRAMES
@@ -38,6 +41,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 /** Vocal separation: settings, mix math, cache files, model checks and download states. */
 class VocalSeparationTest {
@@ -132,6 +137,62 @@ class VocalSeparationTest {
     @Test
     fun halfGainsReduceBothStems() {
         assertEquals(0.2f, mixGainSample(0.2f, 0.4f, 0.5f, 0.25f), 0.0001f)
+    }
+
+    @Test
+    fun stemProcessorConvertsFourChannelsToStereoAndReportsIt() {
+        val processor = StemMixAudioProcessor()
+        val stemFormat = AudioProcessor.AudioFormat(
+            STEM_SAMPLE_RATE,
+            STEM_CHANNELS,
+            C.ENCODING_PCM_16BIT
+        )
+        val outFormat = processor.configure(stemFormat)
+        assertTrue("four-channel stem activates the mixer", processor.isActive())
+        assertEquals(2, outFormat.channelCount)
+        assertEquals(STEM_SAMPLE_RATE, outFormat.sampleRate)
+        assertEquals(C.ENCODING_PCM_16BIT, outFormat.encoding)
+
+        processor.flush()
+        processor.vocalGain = 1f
+        processor.musicGain = 1f
+        val input = ByteBuffer.allocateDirect(3 * 8).order(ByteOrder.LITTLE_ENDIAN)
+        repeat(3) {
+            input.putShort(1000)
+            input.putShort((-1000).toShort())
+            input.putShort(2000)
+            input.putShort((-2000).toShort())
+        }
+        input.flip()
+        processor.queueInput(input)
+        val out = processor.output.order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(3 * 4, out.remaining())
+        val expectedL = (mixGainSample(1000f / 32768f, 2000f / 32768f, 1f, 1f) * 32767f).toInt()
+        val expectedR = (mixGainSample(-1000f / 32768f, -2000f / 32768f, 1f, 1f) * 32767f).toInt()
+        repeat(3) {
+            assertEquals(expectedL, out.short.toInt())
+            assertEquals(expectedR, out.short.toInt())
+        }
+
+        processor.flush()
+        processor.vocalGain = 0f
+        processor.musicGain = 1f
+        input.rewind()
+        processor.queueInput(input)
+        val musicOnly = processor.output.order(ByteOrder.LITTLE_ENDIAN)
+        repeat(3) {
+            assertEquals((2000f / 32768f * 32767f).toInt(), musicOnly.short.toInt())
+            assertEquals((-2000f / 32768f * 32767f).toInt(), musicOnly.short.toInt())
+        }
+    }
+
+    @Test
+    fun stemProcessorBypassesNormalStereoAudio() {
+        val processor = StemMixAudioProcessor()
+        val stereo = AudioProcessor.AudioFormat(44100, 2, C.ENCODING_PCM_16BIT)
+        val outFormat = processor.configure(stereo)
+        assertFalse("two-channel songs must pass through unchanged", processor.isActive())
+        assertEquals(AudioProcessor.AudioFormat.NOT_SET, outFormat)
     }
 
     @Test

@@ -6,7 +6,8 @@ const val VOCAL_MODEL_DOWNLOAD_URL =
     "https://huggingface.co/aaatmy/uvr-mdx-net-onnx/resolve/main/UVR-MDX-NET-Voc_FT.onnx"
 const val VOCAL_MODEL_SIZE_BYTES = 66_762_490L
 const val VOCAL_MODEL_SHA256 = "534b2070fcc7df514b13ef660dc8cbb328679c2374d04354a5c42bb14ecce111"
-const val VOCAL_MODEL_VERSION = 1
+/** Cache format/algorithm version; bump when stem writing or mixing changes. */
+const val VOCAL_MODEL_VERSION = 2
 
 /** Stem cache format: stereo vocal (L, R) then stereo music (L, R), 16-bit PCM. */
 const val STEM_SAMPLE_RATE = 44_100

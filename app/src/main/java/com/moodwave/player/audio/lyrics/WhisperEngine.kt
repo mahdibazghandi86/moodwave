@@ -1,16 +1,31 @@
 package com.moodwave.player.audio.lyrics
 
 import com.moodwave.player.Diagnostics
+import com.moodwave.player.model.WHISPER_CHUNK_OVERLAP_MS
+import com.moodwave.player.model.WHISPER_CHUNK_SECONDS
+import com.moodwave.player.model.WHISPER_SAMPLE_RATE
 import com.moodwave.player.model.WhisperSegment
+import com.moodwave.player.model.whisperChunkRanges
 import com.moodwave.player.model.whisperErrorText
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+
+/** Settings for one transcription run. Language is always explicit. */
+data class WhisperOptions(
+    val language: String,
+    val initialPrompt: String,
+    val useVad: Boolean,
+    val vadModelPath: String? = null,
+    val chunkSeconds: Int = WHISPER_CHUNK_SECONDS,
+    val chunkOverlapMs: Long = WHISPER_CHUNK_OVERLAP_MS
+)
 
 interface WhisperTranscriber {
     fun transcribe(
         modelFile: File,
         samples: FloatArray,
         threads: Int,
+        options: WhisperOptions,
         onProgress: (Float) -> Unit
     ): List<WhisperSegment>?
 
@@ -32,6 +47,9 @@ class WhisperEngine : WhisperTranscriber {
     private var sessionPtr: Long = 0L
 
     @Volatile
+    private var cancelRequested = false
+
+    @Volatile
     override var lastError: String? = null
         private set
 
@@ -39,9 +57,11 @@ class WhisperEngine : WhisperTranscriber {
         modelFile: File,
         samples: FloatArray,
         threads: Int,
+        options: WhisperOptions,
         onProgress: (Float) -> Unit
     ): List<WhisperSegment>? {
         lastError = null
+        cancelRequested = false
         if (samples.isEmpty()) {
             lastError = "No audio to transcribe"
             return null
@@ -77,27 +97,73 @@ class WhisperEngine : WhisperTranscriber {
                 return null
             }
             synchronized(ptrLock) { sessionPtr = ptr }
-            val raw = try {
-                nativeTranscribe(ptr, samples, threads)
-            } catch (e: Throwable) {
-                lastError = whisperErrorText(e)
-                Diagnostics.error(TAG, "nativeTranscribe failed", e)
-                null
+
+            val chunkSamples = options.chunkSeconds.coerceAtLeast(5) * WHISPER_SAMPLE_RATE
+            val overlapSamples = (options.chunkOverlapMs * WHISPER_SAMPLE_RATE / 1000L)
+                .toInt()
+                .coerceAtLeast(0)
+            val ranges = whisperChunkRanges(samples.size, chunkSamples, overlapSamples)
+            val vadOn = options.useVad && !options.vadModelPath.isNullOrBlank()
+            val out = ArrayList<WhisperSegment>()
+            for ((index, range) in ranges.withIndex()) {
+                if (cancelRequested) {
+                    lastError = "Cancelled"
+                    return null
+                }
+                val chunk = if (range.first == 0 && range.last == samples.lastIndex) {
+                    samples
+                } else {
+                    samples.copyOfRange(range.first, range.last + 1)
+                }
+                val offsetMs = range.first * 1000L / WHISPER_SAMPLE_RATE
+                progressBase = index.toFloat() / ranges.size
+                progressSpan = 1f / ranges.size
+                val raw = try {
+                    nativeTranscribe(
+                        ptr,
+                        chunk,
+                        threads,
+                        options.language,
+                        options.initialPrompt,
+                        vadOn,
+                        options.vadModelPath
+                    )
+                } catch (e: Throwable) {
+                    lastError = whisperErrorText(e)
+                    Diagnostics.error(TAG, "nativeTranscribe failed", e)
+                    null
+                }
+                if (raw == null) {
+                    if (lastError == null) {
+                        lastError = if (cancelRequested) "Cancelled" else "Whisper engine failed"
+                    }
+                    Diagnostics.error(TAG, "Whisper transcription returned no result")
+                    return null
+                }
+                for (seg in parseNativeSegments(raw)) {
+                    out.add(
+                        WhisperSegment(
+                            startMs = seg.startMs + offsetMs,
+                            endMs = seg.endMs + offsetMs,
+                            text = seg.text
+                        )
+                    )
+                }
             }
-            if (raw == null) {
-                if (lastError == null) lastError = "Whisper engine failed"
-                Diagnostics.error(TAG, "Whisper transcription returned no result")
-                return null
-            }
-            val parsed = parseNativeSegments(raw)
-            Diagnostics.info(TAG, "Whisper produced ${parsed.size} segments from ${samples.size} samples")
-            return parsed
+            Diagnostics.info(
+                TAG,
+                "Whisper produced ${out.size} segments from ${samples.size} samples " +
+                    "(language=${options.language}, chunks=${ranges.size}, vad=$vadOn)"
+            )
+            return out
         } catch (e: Throwable) {
             lastError = whisperErrorText(e)
             Diagnostics.error(TAG, "Whisper transcription crashed", e)
             return null
         } finally {
             activeProgressListener = null
+            progressBase = 0f
+            progressSpan = 1f
             synchronized(ptrLock) {
                 if (sessionPtr == ptr) sessionPtr = 0L
                 if (ptr != 0L) runCatching { nativeFree(ptr) }
@@ -107,6 +173,7 @@ class WhisperEngine : WhisperTranscriber {
     }
 
     override fun cancel() {
+        cancelRequested = true
         synchronized(ptrLock) {
             val ptr = sessionPtr
             if (ptr != 0L) {
@@ -133,7 +200,16 @@ class WhisperEngine : WhisperTranscriber {
     }
 
     private external fun nativeInit(modelPath: String): Long
-    private external fun nativeTranscribe(ptr: Long, samples: FloatArray, threads: Int): Array<String>?
+    private external fun nativeTranscribe(
+        ptr: Long,
+        samples: FloatArray,
+        threads: Int,
+        language: String,
+        initialPrompt: String,
+        useVad: Boolean,
+        vadModelPath: String?
+    ): Array<String>?
+
     private external fun nativeCancel(ptr: Long)
     private external fun nativeFree(ptr: Long)
 
@@ -144,12 +220,19 @@ class WhisperEngine : WhisperTranscriber {
         private var activeProgressListener: ((Float) -> Unit)? = null
 
         @Volatile
+        private var progressBase: Float = 0f
+
+        @Volatile
+        private var progressSpan: Float = 1f
+
+        @Volatile
         private var libraryError: String? = null
 
         @JvmStatic
         fun onNativeProgress(progress: Float) {
             val p = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
-            activeProgressListener?.invoke(p)
+            val scaled = (progressBase + p * progressSpan).coerceIn(0f, 1f)
+            activeProgressListener?.invoke(scaled)
         }
 
         init {

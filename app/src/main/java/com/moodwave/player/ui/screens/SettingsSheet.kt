@@ -48,13 +48,18 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.moodwave.player.FeatureFlags
 import com.moodwave.player.audio.separation.SeparationState
 import com.moodwave.player.model.EqualizerPresets
 import com.moodwave.player.model.ExtractionState
 import com.moodwave.player.model.ModelState
-import com.moodwave.player.model.WHISPER_MODEL_LABEL
+import com.moodwave.player.model.WhisperLanguage
+import com.moodwave.player.model.WhisperModelSize
+import com.moodwave.player.model.formatLrc
 import com.moodwave.player.model.lyricsSourceLabel
 import com.moodwave.player.model.resolveLyrics
+import com.moodwave.player.model.whisperLanguageByCode
+import com.moodwave.player.model.whisperModelByKey
 import com.moodwave.player.model.Mood
 import com.moodwave.player.model.PlaybackSettings
 import com.moodwave.player.ui.PlayerViewModel
@@ -83,8 +88,12 @@ fun SettingsSheet(viewModel: PlayerViewModel, onDismiss: () -> Unit) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val current = currentTrack
     val currentMoodOverride = current?.let { moodOverrides[it.id] }
-    var lyricText by remember(current?.id, lyrics) {
-        mutableStateOf(current?.let { lyrics[it.id] }.orEmpty())
+    val selectedModel = whisperModelByKey(settings.whisperModel)
+    val selectedLanguage = whisperLanguageByCode(settings.whisperLanguage)
+    var lyricText by remember(current?.id, lyrics, lyricDocs) {
+        mutableStateOf(
+            current?.let { formatLrc(resolveLyrics(lyrics[it.id], lyricDocs[it.id]).lines) }.orEmpty()
+        )
     }
     var tagText by remember(current?.id, trackTags) {
         mutableStateOf(current?.let { trackTags[it.id]?.joinToString(", ") }.orEmpty())
@@ -248,6 +257,7 @@ fun SettingsSheet(viewModel: PlayerViewModel, onDismiss: () -> Unit) {
             )
             Spacer(Modifier.height(16.dp))
 
+            if (FeatureFlags.VOCAL_SEPARATION) {
             // ------------------------------------------------ vocal separation
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -382,8 +392,10 @@ fun SettingsSheet(viewModel: PlayerViewModel, onDismiss: () -> Unit) {
                 fontSize = 11.sp,
                 modifier = Modifier.padding(top = 6.dp)
             )
+            }
             Spacer(Modifier.height(20.dp))
 
+            if (FeatureFlags.LYRICS_EXTRACTION) {
             // ------------------------------------------------------------ lyrics
             Text("Lyrics", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
             val lyricSource = current?.let {
@@ -399,16 +411,52 @@ fun SettingsSheet(viewModel: PlayerViewModel, onDismiss: () -> Unit) {
                 fontSize = 12.sp,
                 modifier = Modifier.padding(top = 4.dp)
             )
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
+            Text("Whisper model", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(4.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(WhisperModelSize.entries.toList()) { model ->
+                    WaveChip(
+                        text = "${model.displayName} · ${model.sizeLabel}",
+                        selected = selectedModel == model,
+                        onClick = { viewModel.updateSettings { it.copy(whisperModel = model.key) } }
+                    )
+                }
+            }
+            Text(
+                text = "${selectedModel.note}. Downloaded once and works offline. VAD removes silence and music.",
+                color = TextSecondary,
+                fontSize = 11.sp,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+            Spacer(Modifier.height(8.dp))
+            Text("Lyrics language", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                WhisperLanguage.entries.forEach { language ->
+                    WaveChip(
+                        text = language.displayName,
+                        selected = selectedLanguage == language,
+                        onClick = { viewModel.updateSettings { it.copy(whisperLanguage = language.code) } }
+                    )
+                }
+            }
+            Text(
+                text = "Whisper uses this language instead of auto-detection, which is unreliable on singing.",
+                color = TextSecondary,
+                fontSize = 11.sp,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+            Spacer(Modifier.height(8.dp))
             when (whisperModelStatus.state) {
                 ModelState.INSTALLED -> Text(
-                    text = "Whisper model ready (base, multilingual)",
+                    text = "Whisper model ready (${selectedModel.displayName}, multilingual)",
                     color = SpotifyGreen,
                     fontSize = 13.sp
                 )
                 ModelState.DOWNLOADING -> {
                     Text(
-                        text = "Downloading Whisper model… ${(whisperModelStatus.progress * 100f).roundToInt()}%",
+                        text = "Downloading Whisper model (${selectedModel.displayName})… ${(whisperModelStatus.progress * 100f).roundToInt()}%",
                         color = SpotifyGreen,
                         fontSize = 13.sp
                     )
@@ -445,7 +493,7 @@ fun SettingsSheet(viewModel: PlayerViewModel, onDismiss: () -> Unit) {
                 }
                 ModelState.NOT_INSTALLED -> {
                     Text(
-                        text = "Model not installed · $WHISPER_MODEL_LABEL",
+                        text = "Model not installed · ${selectedModel.displayName} · ${selectedModel.sizeLabel}",
                         color = TextSecondary,
                         fontSize = 12.sp
                     )
@@ -456,7 +504,7 @@ fun SettingsSheet(viewModel: PlayerViewModel, onDismiss: () -> Unit) {
                             containerColor = SpotifyGreen,
                             contentColor = Color.Black
                         )
-                    ) { Text("Download model") }
+                    ) { Text("Download model (${selectedModel.sizeLabel})") }
                 }
             }
             if (current != null) {
@@ -501,7 +549,7 @@ fun SettingsSheet(viewModel: PlayerViewModel, onDismiss: () -> Unit) {
                     )
                 } else if (extractionStatus.trackId == current.id && extractionStatus.state == ExtractionState.DONE) {
                     Text(
-                        text = "Lyrics saved",
+                        text = extractionStatus.message.ifBlank { "Lyrics saved" },
                         color = SpotifyGreen,
                         fontSize = 12.sp,
                         modifier = Modifier.padding(top = 4.dp)
@@ -516,11 +564,12 @@ fun SettingsSheet(viewModel: PlayerViewModel, onDismiss: () -> Unit) {
                     )
                 }
                 Text(
-                    text = "Whisper (base, multilingual) runs on the phone and works offline. A cached vocal stem is used when available; otherwise the song's original audio. Extraction runs one song at a time.",
+                    text = "Whisper (${selectedModel.displayName}, multilingual) runs on the phone and works offline. A cached vocal stem is used when available; otherwise the song's original audio. VAD removes silence, long songs are split into chunks, and repeated or empty lines are removed. Extraction runs one song at a time.",
                     color = TextSecondary,
                     fontSize = 11.sp,
                     modifier = Modifier.padding(top = 6.dp)
                 )
+            }
             }
             Spacer(Modifier.height(16.dp))
 
@@ -702,12 +751,12 @@ fun SettingsSheet(viewModel: PlayerViewModel, onDismiss: () -> Unit) {
                     )
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
-                    TextButton(onClick = { viewModel.setLyric(current.id, lyricText) }) {
+                    TextButton(onClick = { viewModel.saveLyrics(current.id, lyricText) }) {
                         Text("Save lyrics", color = SpotifyGreen)
                     }
                     TextButton(onClick = {
                         lyricText = ""
-                        viewModel.setLyric(current.id, "")
+                        viewModel.clearLyrics(current.id)
                     }) {
                         Text("Clear", color = TextSecondary)
                     }

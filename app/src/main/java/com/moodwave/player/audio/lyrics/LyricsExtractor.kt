@@ -16,7 +16,9 @@ import com.moodwave.player.model.WHISPER_MODEL_VERSION
 import com.moodwave.player.model.buildWhisperDoc
 import com.moodwave.player.model.chooseLyricsAudioSource
 import com.moodwave.player.model.LyricsAudioSource
+import com.moodwave.player.model.normalizeForWhisper
 import com.moodwave.player.model.whisperErrorText
+import com.moodwave.player.model.whisperLanguageByCode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -96,9 +98,23 @@ class LyricsExtractor(
                     _status.value = ExtractionTransitions.error(track.id, "Whisper model file missing")
                     return@launch
                 }
+                val normalized = normalizeForWhisper(pcm)
+                val language = whisperLanguageByCode(repo.settings.value.whisperLanguage)
+                val vadPath = modelStore.vadModelPath()
+                val options = WhisperOptions(
+                    language = language.code,
+                    initialPrompt = language.initialPrompt,
+                    useVad = vadPath != null,
+                    vadModelPath = vadPath
+                )
+                Diagnostics.info(
+                    TAG,
+                    "Whisper input for track ${track.id}: samples=${normalized.size}, " +
+                        "language=${language.code}, vad=${vadPath != null}, source=$source"
+                )
                 _status.value = ExtractionTransitions.transcribing(track.id, 0.05f)
                 val segments = try {
-                    whisper.transcribe(model, pcm, WHISPER_THREADS) { progress ->
+                    whisper.transcribe(model, normalized, WHISPER_THREADS, options) { progress ->
                         _status.value = ExtractionTransitions.progress(_status.value, 0.05f + 0.95f * progress)
                     }
                 } catch (e: Throwable) {
@@ -117,15 +133,28 @@ class LyricsExtractor(
                     _status.value = ExtractionTransitions.error(track.id, reason)
                     return@launch
                 }
-                val doc = buildWhisperDoc(segments, System.currentTimeMillis(), WHISPER_MODEL_VERSION)
+                val doc = buildWhisperDoc(
+                    segments,
+                    System.currentTimeMillis(),
+                    WHISPER_MODEL_VERSION,
+                    language.code
+                )
                 if (doc.isEmpty) {
                     Diagnostics.warn(TAG, "Whisper found no lyrics for track ${track.id}")
                     _status.value = ExtractionTransitions.error(track.id, "No lyrics found in this song")
                     return@launch
                 }
+                val manualKept = !repo.lyricOf(track.id).isNullOrBlank()
+                // Saved in lyrics_docs_v1 as its own doc; manual lyrics in lyrics_v1 stay untouched.
                 repo.setLyricDoc(track.id, doc.copy(source = LyricsSource.WHISPER))
                 Diagnostics.info(TAG, "Lyrics saved for track ${track.id}: ${doc.lines.size} lines")
-                _status.value = ExtractionTransitions.done(track.id)
+                _status.value = ExtractionTransitions.done(track.id).copy(
+                    message = if (manualKept) {
+                        "Extracted lyrics saved separately. Your manual lyrics are kept."
+                    } else {
+                        "Lyrics saved"
+                    }
+                )
             } catch (e: CancellationException) {
                 _status.value = ExtractionTransitions.cancelled(track.id)
                 throw e

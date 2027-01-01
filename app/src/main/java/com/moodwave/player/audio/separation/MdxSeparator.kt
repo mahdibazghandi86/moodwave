@@ -230,9 +230,11 @@ class MdxSeparator(private val modelFile: File) {
             val global = start + i
             val mix = if (global in 0 until totalFrames) pcm[global * 2 + channel] / 32768f else 0f
             val w = stft.window[i]
+            // re[] is the windowed vocal frame (iFFT of the model spectrum).
+            // Vocal and music share the analysis/synthesis window so
+            // vocal + music reconstructs the original sample.
             val vocal = re[i] * MDX_COMPENSATE
-            vocalBuf[idx] += vocal * w
-            musicBuf[idx] += (mix - vocal) * w
+            accumulateStemSample(mix, vocal, w, vocalBuf, musicBuf, idx)
             if (channel == 0) windowSum[idx] += w * w
         }
     }

@@ -3,6 +3,7 @@ package com.moodwave.player.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.moodwave.player.FeatureFlags
 import com.moodwave.player.MoodwaveApp
 import com.moodwave.player.audio.AnalysisStatus
 import com.moodwave.player.audio.HeuristicFeatures
@@ -23,6 +24,8 @@ import com.moodwave.player.model.Track
 import com.moodwave.player.model.RefreshGate
 import com.moodwave.player.model.TrackEdit
 import com.moodwave.player.model.buildLibraryTracks
+import com.moodwave.player.model.editedLyricsDoc
+import com.moodwave.player.model.whisperModelByKey
 import com.moodwave.player.model.planLibraryRefresh
 import com.moodwave.player.model.sanitizeMixEntries
 import com.moodwave.player.model.filterDeleted
@@ -572,6 +575,27 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         repo.setLyric(trackId, text)
     }
 
+    /**
+     * Saves the text shown in the lyrics editors. Manual lyrics stay manual;
+     * an extracted/fetched doc (lyrics_docs_v1) is edited in place when no
+     * manual text exists, so the saved text never silently replaces manual work.
+     */
+    fun saveLyrics(trackId: Long, text: String) {
+        val manual = repo.lyricOf(trackId)
+        val doc = repo.lyricDocOf(trackId)
+        if (!manual.isNullOrBlank() || doc == null) {
+            repo.setLyric(trackId, text)
+            return
+        }
+        val updated = editedLyricsDoc(doc, text, System.currentTimeMillis())
+        if (updated == null) repo.clearLyricDoc(trackId) else repo.setLyricDoc(trackId, updated)
+    }
+
+    fun clearLyrics(trackId: Long) {
+        repo.setLyric(trackId, "")
+        repo.clearLyricDoc(trackId)
+    }
+
     /** Reads lyrics from audio tags and a sibling .lrc once per song, when no lyrics are saved. */
     fun loadLocalLyrics(track: Track) {
         if (!lyrics.value[track.id].isNullOrBlank() || lyricDocs.value[track.id] != null) return
@@ -612,19 +636,23 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun downloadWhisperModel() {
+        if (!FeatureFlags.LYRICS_EXTRACTION) return
         moodApp.whisperModelStore.download()
     }
 
     fun cancelWhisperModelDownload() {
+        if (!FeatureFlags.LYRICS_EXTRACTION) return
         moodApp.whisperModelStore.cancelDownload()
     }
 
     fun extractLyricsForCurrent() {
+        if (!FeatureFlags.LYRICS_EXTRACTION) return
         val track = currentTrack.value ?: return
         moodApp.lyricsExtractor.extract(track)
     }
 
     fun cancelLyricsExtraction() {
+        if (!FeatureFlags.LYRICS_EXTRACTION) return
         moodApp.lyricsExtractor.cancel()
     }
 
@@ -685,14 +713,25 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun updateSettings(transform: (PlaybackSettings) -> PlaybackSettings) {
-        repo.updateSettings(transform(repo.settings.value))
+        val next = transform(repo.settings.value)
+        val safe = if (FeatureFlags.VOCAL_SEPARATION) {
+            next
+        } else {
+            next.copy(vocalSeparationEnabled = false, vocalGain = 1f, musicGain = 1f)
+        }
+        repo.updateSettings(safe)
+        if (FeatureFlags.LYRICS_EXTRACTION) {
+            moodApp.whisperModelStore.selectModel(whisperModelByKey(safe.whisperModel))
+        }
     }
 
     fun downloadVocalModel() {
+        if (!FeatureFlags.VOCAL_SEPARATION) return
         moodApp.vocalModelStore.download()
     }
 
     fun cancelVocalModelDownload() {
+        if (!FeatureFlags.VOCAL_SEPARATION) return
         moodApp.vocalModelStore.cancelDownload()
     }
 

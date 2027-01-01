@@ -5,10 +5,11 @@ import com.moodwave.player.Diagnostics
 import com.moodwave.player.model.ModelState
 import com.moodwave.player.model.VocalModelStatus
 import com.moodwave.player.model.VocalModelTransitions
-import com.moodwave.player.model.WHISPER_MODEL_DOWNLOAD_URL
-import com.moodwave.player.model.WHISPER_MODEL_FILE_NAME
-import com.moodwave.player.model.WHISPER_MODEL_SIZE_BYTES
+import com.moodwave.player.model.WHISPER_VAD_MODEL_FILE_NAME
+import com.moodwave.player.model.WHISPER_VAD_MODEL_SIZE_BYTES
+import com.moodwave.player.model.WhisperModelSize
 import com.moodwave.player.model.verifyWhisperModelFile
+import com.moodwave.player.model.verifyWhisperVadModelFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -25,67 +26,152 @@ import java.net.URL
 import java.security.MessageDigest
 
 /**
- * Owns the on-device Whisper model. The model is not in the APK; it is
- * downloaded once on request, checked by size and SHA-256, and kept in
- * filesDir/models/whisper. Works offline after the download.
+ * Owns the on-device Whisper models and the small bundled VAD model.
+ * Models are not in the APK; the selected one is downloaded once on request,
+ * checked by size and SHA-256, and kept in filesDir/models/whisper.
+ * The VAD model (full build only) is copied from assets on first use.
  */
-class WhisperModelStore(context: Context) {
+class WhisperModelStore(
+    context: Context,
+    initialModel: WhisperModelSize = WhisperModelSize.BASE
+) {
     private val appContext = context.applicationContext
     private val dir = File(appContext.filesDir, "models/whisper")
-    private val modelFile = File(dir, WHISPER_MODEL_FILE_NAME)
+    private val vadFile = File(dir, WHISPER_VAD_MODEL_FILE_NAME)
+    private val vadLock = Any()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _status = MutableStateFlow(VocalModelStatus())
     val status: StateFlow<VocalModelStatus> = _status
     private var downloadJob: Job? = null
 
+    @Volatile
+    private var selected: WhisperModelSize = initialModel
+
     init {
-        scope.launch { checkInstalled() }
+        val startModel = initialModel
+        scope.launch {
+            ensureVadModel()
+            checkInstalled(startModel)
+        }
     }
 
-    fun modelFile(): File? = modelFile.takeIf { _status.value.installed && it.isFile }
+    fun currentModel(): WhisperModelSize = selected
+
+    /** Switches the model shown and used for the next download/extraction. */
+    fun selectModel(model: WhisperModelSize) {
+        if (selected == model) return
+        selected = model
+        downloadJob?.cancel()
+        downloadJob = null
+        val file = File(dir, model.fileName)
+        _status.value = if (file.isFile) {
+            VocalModelStatus(ModelState.VERIFYING, 1f)
+        } else {
+            VocalModelStatus()
+        }
+        scope.launch { checkInstalled(model) }
+    }
+
+    fun modelFile(): File? {
+        val file = File(dir, selected.fileName)
+        return file.takeIf { _status.value.installed && it.isFile }
+    }
 
     fun isInstalled(): Boolean = _status.value.installed
 
-    private fun checkInstalled() {
-        if (!modelFile.isFile) {
+    /** Path of the bundled VAD model, or null when it is not available. */
+    fun vadModelPath(): String? {
+        if (isVadFileValid(vadFile)) return vadFile.absolutePath
+        ensureVadModel()
+        return vadFile.takeIf { isVadFileValid(it) }?.absolutePath
+    }
+
+    private fun isVadFileValid(file: File): Boolean =
+        file.isFile && file.length() == WHISPER_VAD_MODEL_SIZE_BYTES
+
+    private fun ensureVadModel() {
+        if (isVadFileValid(vadFile)) return
+        synchronized(vadLock) {
+            if (isVadFileValid(vadFile)) return
+            runCatching {
+                dir.mkdirs()
+                val temp = File(dir, "vad_${System.nanoTime()}.tmp")
+                try {
+                    appContext.assets.open("models/$WHISPER_VAD_MODEL_FILE_NAME").use { input ->
+                        FileOutputStream(temp).use { out -> input.copyTo(out) }
+                    }
+                    val ok = verifyWhisperVadModelFile(temp.length(), sha256(temp))
+                    if (ok && temp.length() == WHISPER_VAD_MODEL_SIZE_BYTES) {
+                        if (vadFile.exists()) vadFile.delete()
+                        if (!temp.renameTo(vadFile)) {
+                            temp.copyTo(vadFile, overwrite = true)
+                            temp.delete()
+                        }
+                        Diagnostics.info(TAG, "VAD model ready: ${vadFile.absolutePath}")
+                    } else {
+                        temp.delete()
+                        Diagnostics.warn(TAG, "VAD model check failed")
+                    }
+                } finally {
+                    if (temp.exists()) runCatching { temp.delete() }
+                }
+            }.onFailure {
+                Diagnostics.warn(TAG, "VAD model not available: ${it.message}")
+            }
+        }
+    }
+
+    private fun checkInstalled(model: WhisperModelSize) {
+        if (selected != model) return
+        val file = File(dir, model.fileName)
+        if (!file.isFile) {
             _status.value = VocalModelStatus(ModelState.NOT_INSTALLED)
             return
         }
         val ok = runCatching {
-            verifyWhisperModelFile(modelFile.length(), sha256(modelFile))
+            verifyWhisperModelFile(model, file.length(), sha256(file))
         }.getOrElse {
             Diagnostics.error(TAG, "Could not check Whisper model", it)
             false
         }
+        if (selected != model) return
         if (ok) {
-            Diagnostics.info(TAG, "Whisper model verified at ${modelFile.absolutePath} (${modelFile.length()} bytes)")
+            Diagnostics.info(
+                TAG,
+                "Whisper model verified: ${model.displayName} at ${file.absolutePath} (${file.length()} bytes)"
+            )
             _status.value = VocalModelTransitions.verified(true)
         } else {
-            Diagnostics.error(TAG, "Whisper model check failed (size=${modelFile.length()}, expected=${WHISPER_MODEL_SIZE_BYTES})")
-            runCatching { modelFile.delete() }
+            Diagnostics.error(
+                TAG,
+                "Whisper model check failed (model=${model.key}, size=${file.length()}, expected=${model.sizeBytes})"
+            )
+            runCatching { file.delete() }
             _status.value = VocalModelStatus(ModelState.ERROR, 0f, "Model check failed")
         }
     }
 
     fun download() {
         if (_status.value.busy || _status.value.installed) return
+        val model = selected
         _status.value = VocalModelTransitions.beginDownload(_status.value)
         val job = scope.launch {
-            val temp = File(dir, "download_${System.nanoTime()}.tmp")
+            val target = File(dir, model.fileName)
+            val temp = File(dir, "download_${model.key}_${System.nanoTime()}.tmp")
             var connection: HttpURLConnection? = null
             try {
                 dir.mkdirs()
-                connection = (URL(WHISPER_MODEL_DOWNLOAD_URL).openConnection() as HttpURLConnection).apply {
+                connection = (URL(model.downloadUrl).openConnection() as HttpURLConnection).apply {
                     instanceFollowRedirects = true
                     connectTimeout = 20_000
                     readTimeout = 30_000
                     requestMethod = "GET"
-                    setRequestProperty("User-Agent", "Moodwave/1.5.0")
+                    setRequestProperty("User-Agent", "Moodwave/1.5.2")
                 }
                 connection.connect()
                 val code = connection.responseCode
                 if (code !in 200..299) throw IOException("HTTP $code")
-                val total = connection.contentLengthLong.takeIf { it > 0 } ?: WHISPER_MODEL_SIZE_BYTES
+                val total = connection.contentLengthLong.takeIf { it > 0 } ?: model.sizeBytes
                 val digest = MessageDigest.getInstance("SHA-256")
                 var read = 0L
                 var lastUpdate = 0L
@@ -98,42 +184,56 @@ class WhisperModelStore(context: Context) {
                             out.write(buffer, 0, n)
                             digest.update(buffer, 0, n)
                             read += n
-                            if (read > WHISPER_MODEL_SIZE_BYTES + 1_000_000L) throw IOException("Model too large")
+                            if (read > model.sizeBytes + 1_000_000L) throw IOException("Model too large")
                             val now = System.currentTimeMillis()
                             if (now - lastUpdate >= 200L) {
                                 lastUpdate = now
-                                _status.value = VocalModelTransitions.progress(
-                                    _status.value,
-                                    read.toFloat() / total.coerceAtLeast(1L)
-                                )
+                                if (selected == model) {
+                                    _status.value = VocalModelTransitions.progress(
+                                        _status.value,
+                                        read.toFloat() / total.coerceAtLeast(1L)
+                                    )
+                                }
                             }
                         }
                         out.flush()
                         runCatching { out.fd.sync() }
                     }
                 }
+                if (selected != model) {
+                    temp.delete()
+                    return@launch
+                }
                 _status.value = VocalModelTransitions.beginVerify(_status.value)
                 val hash = digest.digest().joinToString("") { "%02x".format(it) }
-                val ok = verifyWhisperModelFile(read, hash)
+                val ok = verifyWhisperModelFile(model, read, hash)
                 if (ok) {
-                    if (modelFile.exists()) modelFile.delete()
-                    if (!temp.renameTo(modelFile)) {
-                        temp.copyTo(modelFile, overwrite = true)
+                    if (target.exists()) target.delete()
+                    if (!temp.renameTo(target)) {
+                        temp.copyTo(target, overwrite = true)
                         temp.delete()
                     }
                 }
-                if (ok && modelFile.isFile && modelFile.length() == WHISPER_MODEL_SIZE_BYTES) {
-                    Diagnostics.info(TAG, "Whisper model installed: ${modelFile.absolutePath} ($read bytes, sha256=$hash)")
-                    _status.value = VocalModelTransitions.verified(true)
+                if (ok && target.isFile && target.length() == model.sizeBytes) {
+                    Diagnostics.info(
+                        TAG,
+                        "Whisper model installed: ${model.displayName} at ${target.absolutePath} ($read bytes, sha256=$hash)"
+                    )
+                    if (selected == model) _status.value = VocalModelTransitions.verified(true)
                 } else {
-                    Diagnostics.error(TAG, "Whisper model check failed after download: size=$read sha256=$hash")
+                    Diagnostics.error(
+                        TAG,
+                        "Whisper model check failed after download (model=${model.key}): size=$read sha256=$hash"
+                    )
                     temp.delete()
-                    runCatching { modelFile.delete() }
-                    _status.value = VocalModelTransitions.verified(false, "Model check failed")
+                    runCatching { target.delete() }
+                    if (selected == model) {
+                        _status.value = VocalModelTransitions.verified(false, "Model check failed")
+                    }
                 }
             } catch (e: CancellationException) {
                 runCatching { temp.delete() }
-                _status.value = VocalModelTransitions.cancelled()
+                if (selected == model) _status.value = VocalModelTransitions.cancelled()
                 throw e
             } catch (e: Throwable) {
                 runCatching { temp.delete() }
@@ -141,10 +241,10 @@ class WhisperModelStore(context: Context) {
                 val detail = e.message?.takeIf { it.isNotBlank() }?.take(60)
                 val message = if (detail != null) "Download failed: $detail"
                 else "Download failed (${e.javaClass.simpleName})"
-                _status.value = VocalModelTransitions.failed(message)
+                if (selected == model) _status.value = VocalModelTransitions.failed(message)
             } finally {
                 runCatching { connection?.disconnect() }
-                downloadJob = null
+                if (downloadJob === coroutineContext[Job]) downloadJob = null
             }
         }
         downloadJob = job

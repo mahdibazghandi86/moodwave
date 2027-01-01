@@ -21,6 +21,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -28,7 +30,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -40,10 +44,12 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.moodwave.player.FeatureFlags
 import com.moodwave.player.model.ExtractionState
 import com.moodwave.player.model.ModelState
 import com.moodwave.player.model.Track
 import com.moodwave.player.model.activeLineIndex
+import com.moodwave.player.model.formatLrc
 import com.moodwave.player.model.isRtlText
 import com.moodwave.player.model.lyricsSourceLabel
 import com.moodwave.player.model.resolveLyrics
@@ -67,6 +73,8 @@ fun LyricsSheet(viewModel: PlayerViewModel, track: Track, onDismiss: () -> Unit)
     val action by viewModel.lyricActionStatus.collectAsStateWithLifecycle()
     val position by viewModel.positionMs.collectAsStateWithLifecycle()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var editingLyrics by remember(track.id) { mutableStateOf(false) }
+    var lyricDraft by remember(track.id) { mutableStateOf("") }
 
     val resolved = remember(lyrics[track.id], lyricDocs[track.id]) {
         resolveLyrics(lyrics[track.id], lyricDocs[track.id])
@@ -105,19 +113,65 @@ fun LyricsSheet(viewModel: PlayerViewModel, track: Track, onDismiss: () -> Unit)
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(start = 12.dp)
                 )
+                if (FeatureFlags.LYRICS_SHEET_EDITOR && !editingLyrics) {
+                    TextButton(onClick = {
+                        lyricDraft = formatLrc(resolved.lines)
+                        editingLyrics = true
+                    }) {
+                        Text(
+                            text = if (resolved.isEmpty) "Add" else "Edit",
+                            color = SpotifyGreen
+                        )
+                    }
+                }
             }
             Spacer(Modifier.height(8.dp))
 
-            if (resolved.isEmpty) {
+            if (FeatureFlags.LYRICS_SHEET_EDITOR && editingLyrics) {
+                OutlinedTextField(
+                    value = lyricDraft,
+                    onValueChange = { lyricDraft = it },
+                    placeholder = { Text("Add lyrics for this song…", color = TextSecondary) },
+                    modifier = Modifier.fillMaxWidth().height(200.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = SpotifyGreen,
+                        unfocusedBorderColor = Color(0xFF3E3E3E),
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        cursorColor = SpotifyGreen
+                    )
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(top = 8.dp)
+                ) {
+                    TextButton(onClick = {
+                        viewModel.saveLyrics(track.id, lyricDraft)
+                        editingLyrics = false
+                    }) {
+                        Text("Save lyrics", color = SpotifyGreen)
+                    }
+                    TextButton(onClick = {
+                        lyricDraft = formatLrc(resolved.lines)
+                        editingLyrics = false
+                    }) {
+                        Text("Cancel", color = TextSecondary)
+                    }
+                }
+            } else if (resolved.isEmpty) {
                 Text("No lyrics yet", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 Text(
-                    text = "Search LRCLIB online, or extract lyrics on the phone with Whisper.",
+                    text = if (FeatureFlags.LYRICS_EXTRACTION) {
+                        "Search LRCLIB online, or extract lyrics on the phone with Whisper."
+                    } else {
+                        "Search LRCLIB online, or add lyrics with the Add button."
+                    },
                     color = TextSecondary,
                     fontSize = 12.sp,
                     modifier = Modifier.padding(top = 4.dp)
                 )
                 Spacer(Modifier.height(12.dp))
-                if (busyForTrack) {
+                if (FeatureFlags.LYRICS_EXTRACTION && busyForTrack) {
                     ExtractionProgress(extraction.state, extraction.progress)
                     Spacer(Modifier.height(6.dp))
                     LinearProgressIndicator(
@@ -130,7 +184,7 @@ fun LyricsSheet(viewModel: PlayerViewModel, track: Track, onDismiss: () -> Unit)
                         Text("Cancel", color = TextSecondary)
                     }
                 } else {
-                    if (anyBusy) {
+                    if (FeatureFlags.LYRICS_EXTRACTION && anyBusy) {
                         Text(
                             text = "Another song is being extracted…",
                             color = TextSecondary,
@@ -140,26 +194,28 @@ fun LyricsSheet(viewModel: PlayerViewModel, track: Track, onDismiss: () -> Unit)
                     }
                     Button(
                         onClick = { viewModel.searchOnlineLyrics(track) },
-                        enabled = !action.busy && !anyBusy,
+                        enabled = !action.busy && (!FeatureFlags.LYRICS_EXTRACTION || !anyBusy),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = SpotifyGreen,
                             contentColor = Color.Black
                         ),
                         modifier = Modifier.fillMaxWidth()
                     ) { Text(if (action.busy) "Searching LRCLIB…" else "Search online (LRCLIB)") }
-                    Spacer(Modifier.height(8.dp))
-                    if (modelStatus.state == ModelState.INSTALLED) {
-                        OutlinedButton(
-                            onClick = { viewModel.extractLyricsForCurrent() },
-                            enabled = !anyBusy && !action.busy,
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text("Extract on phone", color = SpotifyGreen) }
-                    } else {
-                        Text(
-                            text = "Whisper model is not installed. Download it in playback settings to extract lyrics on the phone.",
-                            color = TextSecondary,
-                            fontSize = 12.sp
-                        )
+                    if (FeatureFlags.LYRICS_EXTRACTION) {
+                        Spacer(Modifier.height(8.dp))
+                        if (modelStatus.state == ModelState.INSTALLED) {
+                            OutlinedButton(
+                                onClick = { viewModel.extractLyricsForCurrent() },
+                                enabled = !anyBusy && !action.busy,
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("Extract on phone", color = SpotifyGreen) }
+                        } else {
+                            Text(
+                                text = "Whisper model is not installed. Download it in playback settings to extract lyrics on the phone.",
+                                color = TextSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
                     }
                     if (action.message.isNotBlank() && !action.busy) {
                         Text(
@@ -169,8 +225,8 @@ fun LyricsSheet(viewModel: PlayerViewModel, track: Track, onDismiss: () -> Unit)
                             modifier = Modifier.padding(top = 8.dp)
                         )
                     }
-                    if (extraction.trackId == track.id && extraction.state == ExtractionState.ERROR &&
-                        extraction.message.isNotBlank()
+                    if (FeatureFlags.LYRICS_EXTRACTION && extraction.trackId == track.id &&
+                        extraction.state == ExtractionState.ERROR && extraction.message.isNotBlank()
                     ) {
                         Text(
                             text = extraction.message,
@@ -186,7 +242,7 @@ fun LyricsSheet(viewModel: PlayerViewModel, track: Track, onDismiss: () -> Unit)
                 } else {
                     PlainLyrics(lines = resolved.lines)
                 }
-                if (busyForTrack) {
+                if (FeatureFlags.LYRICS_EXTRACTION && busyForTrack) {
                     Spacer(Modifier.height(8.dp))
                     ExtractionProgress(extraction.state, extraction.progress)
                     LinearProgressIndicator(
@@ -198,8 +254,8 @@ fun LyricsSheet(viewModel: PlayerViewModel, track: Track, onDismiss: () -> Unit)
                     TextButton(onClick = { viewModel.cancelLyricsExtraction() }) {
                         Text("Cancel", color = TextSecondary)
                     }
-                } else if (extraction.trackId == track.id && extraction.state == ExtractionState.ERROR &&
-                    extraction.message.isNotBlank()
+                } else if (FeatureFlags.LYRICS_EXTRACTION && extraction.trackId == track.id &&
+                    extraction.state == ExtractionState.ERROR && extraction.message.isNotBlank()
                 ) {
                     Text(
                         text = extraction.message,

@@ -5,7 +5,11 @@
 - **OpenAI Whisper** code and model weights: MIT License. Copyright OpenAI.
 - **whisper.cpp** (v1.9.6, https://github.com/ggml-org/whisper.cpp): MIT License. Copyright Georgi Gerganov and contributors. Included in `app/src/main/cpp/whisper.cpp` (source only; no model weights).
 - **ggml** (part of whisper.cpp): MIT License.
-- Model **ggml-base-q5_1.bin** (multilingual, includes Persian; 59,707,625 bytes, SHA-256 `422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898`) is downloaded on request from https://huggingface.co/ggerganov/whisper.cpp, not bundled in the APK. Size and SHA-256 are checked before use.
+- Whisper models (multilingual, include Persian) are downloaded on request from https://huggingface.co/ggerganov/whisper.cpp, not bundled in the APK. Size and SHA-256 are checked before use:
+  - **ggml-base-q5_1.bin** (59,707,625 bytes, SHA-256 `422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898`)
+  - **ggml-small-q5_1.bin** (190,085,487 bytes, SHA-256 `ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb`)
+  - **ggml-medium-q5_0.bin** (539,212,467 bytes, SHA-256 `19fea4b380c3a618ec4723c3eef2eb785ffba0d0538cf43f8f235e7b3b34220f`)
+- **Silero VAD** model **ggml-silero-v6.2.0.bin** (885,098 bytes, SHA-256 `2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987`), from https://huggingface.co/ggml-org/whisper-vad. Silero VAD is by the Silero Team, MIT License. In the full build it is bundled in `app/src/full/assets/models` and copied to app storage on first use.
 
 ## LRCLIB (online lyrics lookup)
 

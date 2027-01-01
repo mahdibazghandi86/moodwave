@@ -80,6 +80,15 @@ static jstring utf8ToJString(JNIEnv * env, const char * text) {
     return env->NewString(out.empty() ? nullptr : out.data(), static_cast<jsize>(out.size()));
 }
 
+static std::string jstringToUtf8(JNIEnv * env, jstring value) {
+    if (value == nullptr) return std::string();
+    const char * chars = env->GetStringUTFChars(value, nullptr);
+    if (chars == nullptr) return std::string();
+    std::string out(chars);
+    env->ReleaseStringUTFChars(value, chars);
+    return out;
+}
+
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_moodwave_player_audio_lyrics_WhisperEngine_nativeInit(JNIEnv * env, jobject /*thiz*/, jstring modelPath) {
     if (modelPath == nullptr) return 0L;
@@ -100,7 +109,8 @@ Java_com_moodwave_player_audio_lyrics_WhisperEngine_nativeInit(JNIEnv * env, job
 
 extern "C" JNIEXPORT jobjectArray JNICALL
 Java_com_moodwave_player_audio_lyrics_WhisperEngine_nativeTranscribe(
-        JNIEnv * env, jobject /*thiz*/, jlong ptr, jfloatArray samples, jint threads) {
+        JNIEnv * env, jobject /*thiz*/, jlong ptr, jfloatArray samples, jint threads,
+        jstring language, jstring initialPrompt, jboolean useVad, jstring vadModelPath) {
     auto * session = reinterpret_cast<WhisperSession *>(ptr);
     if (session == nullptr || session->ctx == nullptr || samples == nullptr) return nullptr;
     session->cancel.store(false);
@@ -111,24 +121,59 @@ Java_com_moodwave_player_audio_lyrics_WhisperEngine_nativeTranscribe(
     jfloat * data = env->GetFloatArrayElements(samples, nullptr);
     if (data == nullptr) return nullptr;
 
+    std::string lang = jstringToUtf8(env, language);
+    std::string prompt = jstringToUtf8(env, initialPrompt);
+    std::string vadPath = jstringToUtf8(env, vadModelPath);
+    if (lang.empty()) lang = "fa";
+
     JavaVM * jvm = nullptr;
     env->GetJavaVM(&jvm);
 
     whisper_full_params params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
     params.n_threads = threads > 0 ? threads : 2;
     params.translate = false;
-    params.language = nullptr; // auto detect (Persian and English both supported)
+    // Always use the explicit language from the app; auto-detect is unreliable on singing.
+    params.language = lang.c_str();
+    params.detect_language = false;
     params.no_context = true;
+    params.carry_initial_prompt = !prompt.empty();
+    params.initial_prompt = prompt.empty() ? nullptr : prompt.c_str();
     params.single_segment = false;
     params.print_special = false;
     params.print_progress = false;
     params.print_realtime = false;
     params.print_timestamps = false;
     params.token_timestamps = false;
+    params.suppress_blank = true;
+    params.suppress_nst = true;
+    params.temperature = 0.0f;
+    params.temperature_inc = 0.2f;
+    params.entropy_thold = 2.4f;
+    params.logprob_thold = -1.0f;
+    params.no_speech_thold = 0.6f;
+    params.max_initial_ts = 1.0f;
     params.abort_callback = abort_callback;
     params.abort_callback_user_data = session;
     params.progress_callback = progress_callback;
     params.progress_callback_user_data = jvm;
+
+    const bool vadReady = useVad == JNI_TRUE && !vadPath.empty();
+    if (vadReady) {
+        params.vad = true;
+        params.vad_model_path = vadPath.c_str();
+        whisper_vad_params vadParams = whisper_vad_default_params();
+        // Singing gives lower VAD probabilities than speech. A high threshold
+        // drops whole vocal lines, so only trim quiet non-vocal parts.
+        vadParams.threshold = 0.10f;
+        vadParams.min_speech_duration_ms = 100;
+        vadParams.min_silence_duration_ms = 200;
+        vadParams.speech_pad_ms = 100;
+        vadParams.samples_overlap = 0.1f;
+        params.vad_params = vadParams;
+    } else {
+        params.vad = false;
+        params.vad_model_path = nullptr;
+    }
 
     int rc = whisper_full(session->ctx, params, data, len);
     env->ReleaseFloatArrayElements(samples, data, JNI_ABORT);

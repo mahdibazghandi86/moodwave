@@ -15,6 +15,8 @@ import com.moodwave.player.model.LyricsDoc
 import com.moodwave.player.model.PlaybackSettings
 import com.moodwave.player.model.clampVocalGain
 import com.moodwave.player.model.playModeFromName
+import com.moodwave.player.model.whisperLanguageByCode
+import com.moodwave.player.model.whisperModelByKey
 import com.moodwave.player.model.PlaylistEntry
 import com.moodwave.player.model.TemporaryLike
 import com.moodwave.player.model.Track
@@ -624,7 +626,9 @@ class AppRepository(context: Context) {
                 playMode = playModeFromName(o.optString("playMode", "OFF")),
                 vocalSeparationEnabled = o.optBoolean("vocalOn", false),
                 vocalGain = clampVocalGain(finite(o.optDouble("vocalGain", 1.0), 1.0).toFloat()),
-                musicGain = clampVocalGain(finite(o.optDouble("musicGain", 1.0), 1.0).toFloat())
+                musicGain = clampVocalGain(finite(o.optDouble("musicGain", 1.0), 1.0).toFloat()),
+                whisperModel = whisperModelByKey(o.optString("whisperModel", "base")).key,
+                whisperLanguage = whisperLanguageByCode(o.optString("whisperLang", "fa")).code
             )
         }
         section(KEY_MIX) { raw ->
@@ -800,6 +804,8 @@ class AppRepository(context: Context) {
             .put("vocalOn", s.vocalSeparationEnabled)
             .put("vocalGain", safeNumber(clampVocalGain(s.vocalGain)))
             .put("musicGain", safeNumber(clampVocalGain(s.musicGain)))
+            .put("whisperModel", whisperModelByKey(s.whisperModel).key)
+            .put("whisperLang", whisperLanguageByCode(s.whisperLanguage).code)
     }
 
     private fun persistSets() {

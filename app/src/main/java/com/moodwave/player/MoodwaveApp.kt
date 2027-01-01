@@ -9,6 +9,7 @@ import com.moodwave.player.audio.separation.StemCache
 import com.moodwave.player.audio.separation.VocalModelStore
 import com.moodwave.player.audio.separation.VocalSeparationEngine
 import com.moodwave.player.data.AppRepository
+import com.moodwave.player.model.whisperModelByKey
 import com.moodwave.player.playback.PlaybackManager
 
 class MoodwaveApp : Application() {
@@ -35,7 +36,10 @@ class MoodwaveApp : Application() {
         val stemCache = StemCache(this)
         vocalModelStore = VocalModelStore(this)
         separationEngine = VocalSeparationEngine(this, vocalModelStore, stemCache)
-        whisperModelStore = WhisperModelStore(this)
+        whisperModelStore = WhisperModelStore(
+            this,
+            whisperModelByKey(repository.settings.value.whisperModel)
+        )
         lyricsExtractor = LyricsExtractor(this, whisperModelStore, stemCache, repository)
         lrcLibClient = LrcLibClient()
         playback = PlaybackManager(this, repository, separationEngine)

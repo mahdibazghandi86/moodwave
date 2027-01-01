@@ -34,13 +34,9 @@ class StemMixAudioProcessor : BaseAudioProcessor() {
                 C.ENCODING_PCM_16BIT
             )
         }
-        return inputAudioFormat
+        // Normal stereo songs bypass this processor completely.
+        return AudioProcessor.AudioFormat.NOT_SET
     }
-
-    override fun isActive(): Boolean =
-        inputAudioFormat.channelCount == STEM_CHANNELS &&
-            inputAudioFormat.encoding == C.ENCODING_PCM_16BIT &&
-            outputAudioFormat.channelCount == 2
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         val frames = inputBuffer.remaining() / 8

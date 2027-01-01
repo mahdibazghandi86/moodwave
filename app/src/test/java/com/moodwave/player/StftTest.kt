@@ -2,6 +2,7 @@ package com.moodwave.player
 
 import com.moodwave.player.audio.separation.Fft
 import com.moodwave.player.audio.separation.Stft
+import com.moodwave.player.audio.separation.accumulateStemSample
 import com.moodwave.player.audio.separation.istftFrames
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -69,6 +70,52 @@ class StftTest {
             maxError = maxOf(maxError, abs(rebuilt[i] - samples[i]))
         }
         assertTrue("rebuild error is small: $maxError", maxError < 0.02f)
+    }
+
+    @Test
+    fun vocalAndMusicFramesAddUpToTheMix() {
+        val sampleRate = 44100
+        val count = 6000
+        val nFft = 1024
+        val hop = 256
+        val samples = FloatArray(count) { i ->
+            (0.5 * sin(2.0 * PI * 440.0 * i / sampleRate)).toFloat()
+        }
+        val stft = Stft(nFft, hop)
+        val frames = stft.frameCount(count)
+        val vocal = FloatArray(count)
+        val music = FloatArray(count)
+        val windowSum = FloatArray(count)
+        val workRe = FloatArray(nFft)
+        val workIm = FloatArray(nFft)
+        val modelRe = FloatArray(nFft)
+        val modelIm = FloatArray(nFft)
+        for (frame in 0 until frames) {
+            stft.analyzeFrame(samples, frame, workRe, workIm)
+            for (i in 0 until nFft) {
+                modelRe[i] = workRe[i] * 0.4f
+                modelIm[i] = workIm[i] * 0.4f
+            }
+            Fft.inverse(modelRe, modelIm)
+            val start = frame * hop - nFft / 2
+            for (i in 0 until nFft) {
+                val idx = start + i
+                if (idx !in 0 until count) continue
+                val w = stft.window[i]
+                accumulateStemSample(samples[idx], modelRe[i], w, vocal, music, idx)
+                windowSum[idx] += w * w
+            }
+        }
+        var maxSumError = 0f
+        var maxVocalError = 0f
+        for (i in 300 until count - 300) {
+            val sum = (vocal[i] + music[i]) / windowSum[i]
+            val v = vocal[i] / windowSum[i]
+            maxSumError = maxOf(maxSumError, abs(sum - samples[i]))
+            maxVocalError = maxOf(maxVocalError, abs(v - samples[i] * 0.4f))
+        }
+        assertTrue("vocal + music error is small: $maxSumError", maxSumError < 0.01f)
+        assertTrue("vocal matches the model output: $maxVocalError", maxVocalError < 0.01f)
     }
 
     @Test

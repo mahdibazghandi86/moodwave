@@ -1,19 +1,105 @@
 package com.moodwave.player.model
 
+import kotlin.math.abs
+
 /** Pinned Whisper model: ggml-base-q5_1 (multilingual, includes Persian). MIT license. */
 const val WHISPER_MODEL_FILE_NAME = "ggml-base-q5_1.bin"
 const val WHISPER_MODEL_DOWNLOAD_URL =
     "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin"
 const val WHISPER_MODEL_SIZE_BYTES = 59_707_625L
 const val WHISPER_MODEL_SHA256 = "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898"
-const val WHISPER_MODEL_VERSION = 1
+const val WHISPER_MODEL_VERSION = 2
 const val WHISPER_SAMPLE_RATE = 16_000
 const val WHISPER_THREADS = 2
 const val WHISPER_MODEL_LABEL = "57 MB"
 
+/** Long songs are transcribed in short chunks; a small overlap protects words at the cut. */
+const val WHISPER_CHUNK_SECONDS = 30
+const val WHISPER_CHUNK_OVERLAP_MS = 500L
+
+/** Small Silero VAD model bundled in the full build; removes silence/music before Whisper. */
+const val WHISPER_VAD_MODEL_FILE_NAME = "ggml-silero-v6.2.0.bin"
+const val WHISPER_VAD_MODEL_SIZE_BYTES = 885_098L
+const val WHISPER_VAD_MODEL_SHA256 = "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987"
+
+/** Whisper model choices. Sizes and hashes come from the pinned Hugging Face files. */
+enum class WhisperModelSize(
+    val key: String,
+    val displayName: String,
+    val fileName: String,
+    val downloadUrl: String,
+    val sizeBytes: Long,
+    val sha256: String,
+    val sizeLabel: String,
+    val note: String
+) {
+    BASE(
+        key = "base",
+        displayName = "Base",
+        fileName = WHISPER_MODEL_FILE_NAME,
+        downloadUrl = WHISPER_MODEL_DOWNLOAD_URL,
+        sizeBytes = WHISPER_MODEL_SIZE_BYTES,
+        sha256 = WHISPER_MODEL_SHA256,
+        sizeLabel = WHISPER_MODEL_LABEL,
+        note = "Fastest · good for most songs"
+    ),
+    SMALL(
+        key = "small",
+        displayName = "Small",
+        fileName = "ggml-small-q5_1.bin",
+        downloadUrl = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin",
+        sizeBytes = 190_085_487L,
+        sha256 = "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
+        sizeLabel = "181 MB",
+        note = "Better accuracy · recommended"
+    ),
+    MEDIUM(
+        key = "medium",
+        displayName = "Medium",
+        fileName = "ggml-medium-q5_0.bin",
+        downloadUrl = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium-q5_0.bin",
+        sizeBytes = 539_212_467L,
+        sha256 = "19fea4b380c3a618ec4723c3eef2eb785ffba0d0538cf43f8f235e7b3b34220f",
+        sizeLabel = "514 MB",
+        note = "Best accuracy · slower, needs a strong phone"
+    )
+}
+
+fun whisperModelByKey(key: String?): WhisperModelSize =
+    WhisperModelSize.entries.firstOrNull { it.key.equals(key, ignoreCase = true) }
+        ?: WhisperModelSize.BASE
+
+fun verifyWhisperModelFile(model: WhisperModelSize, actualSize: Long, sha256: String): Boolean =
+    actualSize == model.sizeBytes && sha256.equals(model.sha256, ignoreCase = true)
+
 fun verifyWhisperModelFile(actualSize: Long, sha256: String): Boolean =
-    actualSize == WHISPER_MODEL_SIZE_BYTES &&
-        sha256.equals(WHISPER_MODEL_SHA256, ignoreCase = true)
+    verifyWhisperModelFile(WhisperModelSize.BASE, actualSize, sha256)
+
+fun verifyWhisperVadModelFile(actualSize: Long, sha256: String): Boolean =
+    actualSize == WHISPER_VAD_MODEL_SIZE_BYTES &&
+        sha256.equals(WHISPER_VAD_MODEL_SHA256, ignoreCase = true)
+
+/** Explicit transcription language. No auto-detection on singing. */
+enum class WhisperLanguage(
+    val code: String,
+    val displayName: String,
+    val initialPrompt: String
+) {
+    PERSIAN(
+        code = "fa",
+        displayName = "Persian",
+        initialPrompt = "این یک آهنگ فارسی است."
+    ),
+    ENGLISH(
+        code = "en",
+        displayName = "English",
+        initialPrompt = "This is an English song."
+    )
+}
+
+fun whisperLanguageByCode(code: String?): WhisperLanguage =
+    WhisperLanguage.entries.firstOrNull { it.code.equals(code, ignoreCase = true) }
+        ?: WhisperLanguage.PERSIAN
 
 /** Short user-facing text for a Whisper engine failure. */
 fun whisperErrorText(error: Throwable?): String = when (error) {
@@ -192,31 +278,178 @@ fun resolveLyrics(manualText: String?, doc: LyricsDoc?): ResolvedLyrics {
     return ResolvedLyrics()
 }
 
+/**
+ * Whisper expects clean, mono, 16 kHz audio around [-1, 1]. Remove DC offset
+ * and bring the peak to 95% so quiet recordings are not lost; true silence
+ * stays silent.
+ */
+fun normalizeForWhisper(samples: FloatArray, targetPeak: Float = 0.95f): FloatArray {
+    if (samples.isEmpty()) return samples
+    var sum = 0.0
+    var count = 0
+    for (s in samples) {
+        if (s.isFinite()) {
+            sum += s
+            count++
+        }
+    }
+    if (count == 0) return FloatArray(samples.size)
+    val dc = (sum / count).toFloat()
+    var peak = 0f
+    for (s in samples) {
+        val v = if (s.isFinite()) s - dc else 0f
+        val a = abs(v)
+        if (a > peak) peak = a
+    }
+    if (peak < 0.01f) return FloatArray(samples.size)
+    val target = targetPeak.coerceIn(0.1f, 1f)
+    val gain = target / peak
+    return FloatArray(samples.size) { i ->
+        val v = (if (samples[i].isFinite()) samples[i] - dc else 0f) * gain
+        v.coerceIn(-1f, 1f)
+    }
+}
+
+/** Splits long audio into overlapping chunks (in samples) for Whisper. */
+fun whisperChunkRanges(
+    totalSamples: Int,
+    chunkSamples: Int,
+    overlapSamples: Int
+): List<IntRange> {
+    if (totalSamples <= 0) return emptyList()
+    val size = chunkSamples.coerceAtLeast(1)
+    if (totalSamples <= size) return listOf(0 until totalSamples)
+    val overlap = overlapSamples.coerceIn(0, size / 4)
+    val step = (size - overlap).coerceAtLeast(1)
+    val out = ArrayList<IntRange>()
+    var start = 0
+    while (start < totalSamples) {
+        val end = (start + size).coerceAtMost(totalSamples)
+        out.add(start until end)
+        if (end >= totalSamples) break
+        start += step
+    }
+    return out
+}
+
+private val WHISPER_SPACE_RUN = Regex("\\s+")
+private val WHISPER_ZERO_WIDTH = Regex("[\\u200B\\uFEFF]")
+private val WHISPER_ONLY_SYMBOLS = Regex("^[\\p{P}\\p{S}\\s]+$")
+private val WHISPER_BRACKET_LINE = Regex("^[\\[\\(\\{].*[\\]\\)\\}]$")
+
+/** Normalizes spaces and drops control marks from one Whisper segment. */
+fun cleanWhisperText(raw: String): String {
+    var text = raw.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ')
+    text = WHISPER_ZERO_WIDTH.replace(text, "")
+    text = WHISPER_SPACE_RUN.replace(text, " ").trim()
+    return text
+}
+
+/**
+ * Collapses a phrase that Whisper repeated three or more times in one line,
+ * for example "la la la la" loops. Normal song lines stay unchanged.
+ */
+fun collapseRepeatedPhrases(text: String): String {
+    val words = text.split(' ').filter { it.isNotEmpty() }
+    if (words.size < 3) return text
+    val out = ArrayList<String>(words.size)
+    var i = 0
+    while (i < words.size) {
+        var collapsed = false
+        val maxPhrase = minOf(8, (words.size - i) / 2)
+        for (len in maxPhrase downTo 1) {
+            var reps = 1
+            while (i + (reps + 1) * len <= words.size) {
+                var same = true
+                for (k in 0 until len) {
+                    if (!words[i + k].equals(words[i + reps * len + k], ignoreCase = true)) {
+                        same = false
+                        break
+                    }
+                }
+                if (!same) break
+                reps++
+            }
+            if (reps >= 3 || (reps == 2 && len >= 3)) {
+                for (k in 0 until len) out.add(words[i + k])
+                i += reps * len
+                collapsed = true
+                break
+            }
+        }
+        if (!collapsed) {
+            out.add(words[i])
+            i++
+        }
+    }
+    return out.joinToString(" ")
+}
+
+/** True for empty lines, punctuation-only lines and annotations such as [Music]. */
+fun isWhisperNonSpeechLine(text: String): Boolean {
+    if (text.isBlank()) return true
+    if (WHISPER_ONLY_SYMBOLS.matches(text)) return true
+    return WHISPER_BRACKET_LINE.matches(text)
+}
+
+/**
+ * Turns Whisper segments into sorted timed lines. Empty lines, non-speech
+ * annotations and immediate repeated lines are removed; a repeated line keeps
+ * the longer time range so scrolling does not jump back.
+ */
 fun whisperSegmentsToLines(segments: List<WhisperSegment>): List<LyricLine> {
-    val out = ArrayList<LyricLine>()
+    data class Clean(val start: Long, val end: Long, val text: String, val key: String)
+    val cleaned = ArrayList<Clean>(segments.size)
     for (seg in segments) {
-        val text = seg.text.replace('\n', ' ').replace('\r', ' ').trim()
-        if (text.isEmpty()) continue
+        val text = collapseRepeatedPhrases(cleanWhisperText(seg.text))
+        if (isWhisperNonSpeechLine(text)) continue
         val start = seg.startMs.coerceAtLeast(0L)
         val end = seg.endMs.coerceAtLeast(start)
-        out.add(LyricLine(startMs = start, endMs = end, text = text))
+        cleaned.add(Clean(start, end, text, text.lowercase()))
     }
-    return out.sortedBy { it.startMs ?: 0L }
+    cleaned.sortBy { it.start }
+    val out = ArrayList<LyricLine>(cleaned.size)
+    var lastKey = ""
+    for (item in cleaned) {
+        if (item.key == lastKey && out.isNotEmpty()) {
+            val prev = out.removeAt(out.lastIndex)
+            val prevStart = prev.startMs ?: 0L
+            val prevEnd = prev.endMs ?: prevStart
+            out.add(prev.copy(endMs = maxOf(prevEnd, item.end)))
+            continue
+        }
+        out.add(LyricLine(startMs = item.start, endMs = item.end, text = item.text))
+        lastKey = item.key
+    }
+    return out
 }
 
 fun buildWhisperDoc(
     segments: List<WhisperSegment>,
     nowMs: Long = System.currentTimeMillis(),
-    modelVersion: Int = WHISPER_MODEL_VERSION
+    modelVersion: Int = WHISPER_MODEL_VERSION,
+    languageCode: String = ""
 ): LyricsDoc {
     val lines = whisperSegmentsToLines(segments)
     return LyricsDoc(
         lines = lines,
         synced = lines.isNotEmpty(),
         source = LyricsSource.WHISPER,
-        language = detectLanguage(lines),
+        language = languageCode.ifBlank { detectLanguage(lines) },
         updatedAtMs = nowMs,
         modelVersion = modelVersion
+    )
+}
+
+/** Builds an edited saved doc from plain/LRC text; null means empty text. */
+fun editedLyricsDoc(doc: LyricsDoc, text: String, nowMs: Long): LyricsDoc? {
+    val parsed = parseLyricsText(text)
+    if (parsed.isEmpty) return null
+    return doc.copy(
+        lines = parsed.lines,
+        synced = parsed.synced,
+        language = detectLanguage(parsed.lines).ifBlank { doc.language },
+        updatedAtMs = nowMs
     )
 }
 

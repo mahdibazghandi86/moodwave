@@ -29,13 +29,19 @@ jobs:
           "$SDKMANAGER" "platforms;android-37.0" "build-tools;36.0.0" > /dev/null || true
           ln -sfn "$ANDROID_HOME/platforms/android-37.0" "$ANDROID_HOME/platforms/android-37"
           ls "$ANDROID_HOME/platforms"
-      - name: Build release APK
-        run: bash ./gradlew :app:assembleRelease :app:testDebugUnitTest --console=plain
+      - name: Build release APKs
+        run: bash ./gradlew :app:assembleFullRelease :app:assembleHeliadRelease :app:testFullDebugUnitTest :app:testHeliadDebugUnitTest --console=plain
       - name: Upload APK to the release
         if: github.event_name == 'release' || inputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event_name == 'release' && github.ref_name || inputs.tag }}
         run: |
-          cp app/build/outputs/apk/release/app-release.apk "Moodwave-${TAG}.apk"
-          gh release upload "${TAG}" "Moodwave-${TAG}.apk" --clobber
+          if [[ "${TAG}" == heliad-* ]]; then
+            ASSET="HELIAD-${TAG#heliad-}.apk"
+            cp app/build/outputs/apk/heliad/release/app-heliad-release.apk "${ASSET}"
+          else
+            ASSET="Moodwave-${TAG}.apk"
+            cp app/build/outputs/apk/full/release/app-full-release.apk "${ASSET}"
+          fi
+          gh release upload "${TAG}" "${ASSET}" --clobber
